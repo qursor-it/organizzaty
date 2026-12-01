@@ -33,18 +33,19 @@ e tenere traccia di quanto hai incassato e di cosa resta da incassare.
 
 ## Self-hosting
 
-Potrai installare Organizzaty gratuitamente sul tuo computer o su un tuo server
+Puoi installare Organizzaty gratuitamente sul tuo computer o su un tuo server
 con Docker Compose, anche per uso commerciale. L’installazione locale è pensata
 per funzionare senza un account cloud.
 
-Il repository pubblico è in preparazione. Il codice e la guida di installazione
-saranno disponibili con il primo rilascio.
+Segui la [guida al self-hosting](docs/SELF_HOSTING.md) per configurare Docker,
+avviare l'app e creare il primo account.
 
 ## Licenza
 
 Il codice originale di Organizzaty è distribuito sotto la
 [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
 I componenti e gli asset di terze parti mantengono le proprie licenze.
+Le attribuzioni e i testi delle licenze degli asset sono in [Licenze di terze parti](public/licenses/README.md).
 
 Organizzaty è stato creato da **Qursor SRL, Bernardo Manfriani, Bryan Brucculeri
 e Gianmarco Ferruzzi**, titolari dei diritti sul codice originale del progetto.

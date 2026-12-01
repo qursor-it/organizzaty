@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    // "dom" SOLO per l'interfaccia ambient `RequestInit`/`fetch` (Fase 4:
+    // hooks.ts importa `userTopic` da @/lib/collab/publish, che nello stesso
+    // file esporta anche `publishTopic`, che passa `cache: "no-store"` a
+    // `fetch` — opzione del Fetch API standard/browser assente dal
+    // `RequestInit` più ristretto di @types/node). Nessun uso reale di
+    // DOM/browser in services/collab: il sidecar resta un processo Node puro
+    // a runtime (tsx non type-checka), questa è solo una libreria di
+    // dichiarazioni più ampia per allinearsi al tsconfig radice (che include
+    // già "dom" e per questo compila pulito sullo stesso file).
+    "lib": ["ES2022", "dom"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": "../../",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules"]
+}

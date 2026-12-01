@@ -1,0 +1,51 @@
+.git
+.gitignore
+
+node_modules
+.next
+.next-e2e-*
+out
+dist
+coverage
+playwright-report
+test-results
+e2e/.auth
+e2e/.export
+public/fonts
+public/excalidraw.css
+
+# Client Prisma generato: in immagine lo produce builder-base (e collab lo
+# copia da lì); quello locale è della macchina dev e non deve entrare nel
+# contesto.
+src/generated/prisma
+
+.env
+.env.*
+!.env.example
+
+docker-compose.override.yml
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+.DS_Store
+.idea
+.vscode
+
+*.local
+*.sqlite
+*.db
+
+uploads
+tmp
+
+
+# Mai letti dal build: toccarli non deve invalidare `COPY . .` (lint, tsc, next build).
+docs
+**/*.md
+!public/licenses/README.md
+to-be-planned
+Jenkinsfile
+docker-compose*.yml

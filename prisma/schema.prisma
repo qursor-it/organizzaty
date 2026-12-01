@@ -1,0 +1,2782 @@
+// HUB — Prisma schema
+// Documentazione: https://pris.ly/d/prisma-schema
+//
+// Convenzioni (vedi docs/DATABASE.md):
+//   - id: cuid
+//   - createdAt / updatedAt su tutte le entità mutabili
+//   - deletedAt per il soft delete (dove previsto)
+//   - createdById / updatedById dove utile per audit
+//
+// In questo Step 1 (fondamenta) sono definite solo le entità di base — User e
+// AuditLog. Le altre entità del modello dati vengono aggiunte negli step delle
+// rispettive feature (vedi docs/ROADMAP.md).
+//
+// ⚠ Indici trigram: i 14 indici GIN pg_trgm (Client, Lead, Project, Task, Note,
+// Invoice, Quote, MoneyMovement, CallProposal) esistono solo nel SQL della
+// migration 20260911100000_client_search_trgm_indexes e non sono
+// rappresentabili qui. Prisma li vede come drift: ogni `prisma migrate dev`
+// genera dei DROP INDEX "..._trgm" che vanno cancellati a mano dalla migration
+// prima di applicarla (vedi "Nota operativa" in docs/DATABASE.md).
+//
+// ⚠ Ricerca full-text delle comunicazioni: la colonna generata
+// "Communication"."searchVector" (tsvector) e il suo indice GIN
+// "Communication_searchVector_idx" esistono solo nel SQL delle migration
+// (20260620140000, 20260715160000, 20261005090000). Dichiararli qui non
+// basta: Prisma non sa rappresentare una colonna GENERATED e vuole comunque
+// un `ALTER COLUMN "searchVector" DROP DEFAULT`. Quindi `prisma migrate dev`
+// genera `DROP INDEX "Communication_searchVector_idx"` e `ALTER TABLE
+// "Communication" DROP COLUMN "searchVector"`: vanno cancellati a mano dalla
+// migration, come i DROP INDEX trigram (a luglio 2026 non è stato fatto e la
+// ricerca full-text è rimasta rotta fino a 20261005090000).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Ruolo di una membership. owner: accesso completo + gestione utenti; admin: dati
+/// operativi ed economici; member: operativo (task, note, calendario).
+enum Role {
+  owner
+  admin
+  member
+}
+
+/// Regime fiscale del singolo professionista (vedi feature 21-fiscalita).
+enum TaxRegime {
+  forfettario
+  ordinario
+  altro
+}
+
+/// Chi emette le fatture di un'azienda: ogni professionista col suo emittente
+/// e il suo contatore (Membership), o l'azienda con identità e contatore suoi
+/// (OrganizationSettings). Si cambia solo senza fatture create nell'anno.
+enum InvoicingMode {
+  professionista
+  azienda
+}
+
+/// Tema di default dell'interfaccia.
+enum Theme {
+  light
+  dark
+  system
+}
+
+/// Quale dashboard si apre per prima: quella operativa (task) o quella
+/// gestionale (numeri, grafici, pipeline). Scelta per-utente.
+enum DashboardView {
+  data
+  tasks
+}
+
+/// Backend di storage per gli allegati (feature 18).
+/// Storico: l'enum è stato sostituito da una colonna String — i valori
+/// legacy ("local", "r2", "hetzner") restano nei record esistenti, i nuovi
+/// usano "s3".
+
+/// Allegato file polimorfico (feature 18). Il file fisico vive sullo storage
+/// configurato; qui solo metadati + chiave dell'oggetto.
+/// Due modalità: file legato a un'entità (entityType + entityId valorizzati) o
+/// "caricamento diretto" (entrambi null), organizzato in cartelle FileFolder
+/// tramite folderId — vincolo XOR applicato nel service.
+model Attachment {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  /// Entità a cui è allegato il file; null su entrambi = caricamento diretto.
+  entityType     String?
+  entityId       String?
+  fileName       String
+  storageBackend String
+  storageKey     String
+  fileSize       Int
+  mimeType       String
+  uploadedById   String?
+  /// Cartella dei caricamenti diretti (FK libera verso FileFolder); null = radice.
+  /// Significativa solo per i file senza entità.
+  folderId       String?
+  /// Cliente di appartenenza, denormalizzato all'upload dall'entità collegata
+  /// (stessa risoluzione usata per la chiave S3): rende dirette le viste e le
+  /// somme per cliente. Può restare stantio se il task/progetto cambia cliente.
+  clientId       String?
+  createdAt      DateTime     @default(now())
+  deletedAt      DateTime?
+
+  @@index([entityType, entityId])
+  @@index([folderId])
+  @@index([clientId])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Cartella per organizzare i caricamenti diretti della sezione "Gestione File"
+/// (feature 25). Stessa meccanica di NoteFolder (annidabile, visibilità
+/// ereditata dalla catena di antenati), con una differenza: le cartelle file
+/// nascono **pubbliche** (isPublic default true) perché l'area documentale è
+/// condivisa, mentre le cartelle note nascono private.
+model FileFolder {
+  id               String       @id @default(cuid())
+  organizationId   String       @default(dbgenerated("hub_current_organization_id()"))
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  name             String
+  /// Cartella padre (FK libera, auto-referenziata); null = cartella di primo livello.
+  parentId         String?
+  createdById      String
+  sortOrder        Int          @default(0)
+  /// Visibilità: pubblica di default (area condivisa). Ereditata: una cartella è
+  /// raggiungibile solo se anche tutti i suoi antenati sono visibili.
+  isPublic         Boolean      @default(true)
+  /// Id utenti autorizzati a vedere e gestire la cartella privata (scalare, FK libera).
+  allowedViewerIds String[]     @default([])
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  deletedAt        DateTime?
+
+  @@index([parentId])
+  @@index([createdById])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Tipo di condivisione esterna: invio file a un esterno (download) o
+/// richiesta file da un esterno (upload). Mai entrambe.
+enum FileShareType {
+  download
+  upload
+}
+
+/// Condivisione file verso l'esterno (link pubblico /s/<token> + password).
+model FileShare {
+  id                String        @id @default(cuid())
+  organizationId    String        @default(dbgenerated("hub_current_organization_id()"))
+  organization      Organization  @relation(fields: [organizationId], references: [id])
+  type              FileShareType
+  title             String
+  description       String?
+  /// Token del link /s/<token>. In chiaro come CallProposal.publicToken:
+  /// l'admin deve poter ricopiare il link; la password obbligatoria è il
+  /// secondo fattore e il blast radius resta i soli file della share.
+  publicToken       String        @unique
+  /// bcrypt (src/lib/auth/password.ts). Mai esposto alla UI.
+  passwordHash      String
+  /// Timbro ultima (re)impostazione password: finisce nel cookie firmato di
+  /// sblocco, così cambiare password invalida i cookie in giro.
+  passwordUpdatedAt DateTime      @default(now())
+  /// FK libera come CallProposal.clientId; null = condivisione generica.
+  clientId          String?
+  expiresAt         DateTime?
+  /// Revoca manuale (riattivabile azzerandolo).
+  revokedAt         DateTime?
+  createdById       String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  deletedAt         DateTime?
+
+  submissions FileShareSubmission[]
+
+  @@index([type, deletedAt])
+  @@index([clientId])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Ricevuta di un invio esterno su una share di tipo upload: chi ha caricato,
+/// messaggio, file (id di righe Attachment — FK libera, stile invitedUserIds)
+/// e stato dell'inbox "Ricevuti".
+model FileShareSubmission {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  shareId        String
+  share          FileShare    @relation(fields: [shareId], references: [id], onDelete: Cascade)
+  uploaderName   String
+  message        String?
+  /// File ricevuti (righe Attachment). Resta stabile anche dopo che i file
+  /// vengono riassociati al cliente (entityType "client").
+  attachmentIds  String[]     @default([])
+  /// Copiato da share.clientId alla finalizzazione, oppure assegnato a mano
+  /// dall'inbox per le share generiche.
+  clientId       String?
+  /// Null finché l'esterno non completa l'invio: solo le submission
+  /// completate compaiono nell'inbox e notificano.
+  completedAt    DateTime?
+  reviewedAt     DateTime?
+  reviewedById   String?
+  createdAt      DateTime     @default(now())
+  deletedAt      DateTime?
+
+  @@index([shareId])
+  @@index([completedAt, reviewedAt])
+  @@index([clientId])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Stato pipeline lead (feature 03).
+enum LeadStatus {
+  new
+  contacted
+  meeting_scheduled
+  quote_sent
+  won
+  lost
+  not_interested
+  archived
+}
+
+/// Lead — opportunità commerciale (feature 03).
+model Lead {
+  id                String       @id @default(cuid())
+  organizationId    String       @default(dbgenerated("hub_current_organization_id()"))
+  organization      Organization @relation(fields: [organizationId], references: [id])
+  name              String
+  companyName       String
+  email             String?
+  phone             String?
+  source            String?
+  status            LeadStatus   @default(new)
+  estimatedValue    Decimal?     @db.Decimal(12, 2)
+  currency          String       @default("EUR")
+  notes             String?
+  convertedClientId String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([status])
+  @@index([deletedAt])
+  @@index([createdAt])
+  @@index([organizationId])
+}
+
+/// Stato di un candidato nel percorso di selezione (BOARD-45).
+enum CandidateStatus {
+  new
+  in_progress
+  hired
+  rejected
+  withdrawn
+}
+
+/// Stato di un singolo colloquio con un candidato.
+enum InterviewStatus {
+  scheduled
+  done
+  cancelled
+}
+
+/// Candidato a una posizione (BOARD-45, "Colloqui"): persona con i suoi colloqui.
+model Candidate {
+  id             String          @id @default(cuid())
+  organizationId String          @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization    @relation(fields: [organizationId], references: [id])
+  firstName      String
+  lastName       String?
+  email          String?
+  phone          String?
+  /// Posizione per cui si candida (testo libero).
+  position       String?
+  /// Da dove arriva: LinkedIn, segnalazione, sito...
+  source         String?
+  /// Profilo LinkedIn, portfolio o sito personale.
+  profileUrl     String?
+  status         CandidateStatus @default(new)
+  notes          String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  interviews Interview[]
+
+  @@index([status])
+  @@index([deletedAt])
+  @@index([createdAt])
+  @@index([organizationId])
+}
+
+/// Colloquio con un candidato: un candidato ne può avere più d'uno (primo, secondo...).
+model Interview {
+  id              String          @id @default(cuid())
+  organizationId  String          @default(dbgenerated("hub_current_organization_id()"))
+  organization    Organization    @relation(fields: [organizationId], references: [id])
+  candidateId     String
+  candidate       Candidate       @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  title           String
+  scheduledAt     DateTime?
+  durationMinutes Int?
+  /// Luogo o link della videochiamata.
+  location        String?
+  status          InterviewStatus @default(scheduled)
+  /// Chi conduce il colloquio (utenti interni, FK libere).
+  interviewerIds  String[]        @default([])
+  notes           String?
+  /// Evento di calendario creato per il colloquio (FK libera verso CalendarEvent).
+  calendarEventId String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  ratings InterviewRating[]
+
+  @@index([candidateId])
+  @@index([scheduledAt])
+  @@index([organizationId])
+}
+
+/// Valutazione di un utente su un colloquio: un voto da 1 a 5 per utente, con commento.
+model InterviewRating {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  interviewId    String
+  interview      Interview    @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+  userId         String
+  score          Int
+  comment        String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([interviewId, userId])
+  @@index([organizationId])
+}
+
+/// Token per accesso programmatico alle API (feature 14).
+model ApiToken {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String
+  name           String
+  tokenHash      String       @unique
+  /// Canale del token, cioè DOVE vale — è uno scope grossolano, non
+  /// un'etichetta: "api" (default storico) è un Bearer valido su tutte le
+  /// route /api/v1/*; "mcp" vale SOLO sull'URL /api/mcp/k/<token> e viene
+  /// rifiutato da resolveApiUser; "lead_form" vale SOLO su POST
+  /// /api/v1/leads/intake (form dei siti). Senza questa separazione l'URL del
+  /// connettore claude.ai sarebbe una chiave per tutte le API.
+  kind           String       @default("api")
+  lastUsedAt     DateTime?
+  expiresAt      DateTime?
+  createdAt      DateTime     @default(now())
+  revokedAt      DateTime?
+
+  @@index([userId])
+  @@index([organizationId])
+}
+
+/// Evento timeline normalizzato (feature 12). Popolato dai service.
+model TimelineEvent {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  entityType     String
+  entityId       String
+  clientId       String?
+  leadId         String?
+  projectId      String?
+  type           String
+  title          String
+  description    String?
+  metadata       Json?
+  occurredAt     DateTime
+  createdById    String?
+  createdAt      DateTime     @default(now())
+
+  @@index([clientId, occurredAt])
+  @@index([entityType, entityId])
+  @@index([organizationId])
+}
+
+enum NoteType {
+  TEXT
+  CANVAS
+  /// Foglio di calcolo (BOARD-46): content è il JSON del foglio (src/lib/sheet/sheet-model.ts).
+  SHEET
+}
+
+/// Sezione di appartenenza di una Note (e di una NoteFolder): NOTE = nota
+/// operativa della board Note; KNOWLEDGE = voce della Knowledge Base, la base
+/// di conoscenza del team. Le due sezioni hanno alberi di cartelle separati:
+/// una nota sta solo in una cartella della propria sezione. Discriminante, non
+/// un tipo di editor: `NoteType` resta ortogonale (una voce KB può essere
+/// TEXT o CANVAS).
+enum NoteKind {
+  NOTE
+  KNOWLEDGE
+}
+
+/// Nota interna collegabile a più entità (feature 11). content in Markdown.
+/// Per CANVAS, content contiene il JSON degli elementi Excalidraw, non HTML;
+/// per SHEET il JSON del foglio (righe, colonne, celle, larghezze).
+model Note {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  authorId       String
+  clientId       String?
+  leadId         String?
+  projectId      String?
+  quoteId        String?
+  invoiceId      String?
+  title          String?
+  type           NoteType     @default(TEXT)
+  /// Sezione di appartenenza: NOTE (board Note) o KNOWLEDGE (Knowledge Base).
+  /// Immutabile dopo la creazione: una nota non "diventa" conoscenza e viceversa.
+  kind           NoteKind     @default(NOTE)
+  content        String
+  /// ID esterno per import idempotenti (es. "claude:docs/plans/x.md#note").
+  /// Stesso pattern di Communication.externalId e Task.externalId.
+  externalId     String?
+  /// Cartella di organizzazione (FK libera); null = senza cartella. La cartella
+  /// ha sempre lo stesso `kind` della nota (v. note.service createNote/moveNoteToFolder).
+  folderId       String?
+  /// Ordinamento manuale drag&drop all'interno della cartella (o tra le note senza cartella).
+  sortOrder      Int          @default(0)
+  /// Nota fissata in cima alla board (sezione "Fissate" separata dalle altre).
+  pinned         Boolean      @default(false)
+  /// Tinta di sfondo soft della card (uno tra: amber, blue, emerald, violet, rose).
+  /// Nessun enum DB di proposito: la whitelist vive in Zod (note.schema.ts) per
+  /// lasciare spazio a nuove tinte senza migration.
+  color          String?
+
+  /// Visibilità: true = pubblica (tutti la vedono), false = privata (solo autore +
+  /// allowedViewerIds). Nessun bypass admin/manage (privacy vera). Le note nuove
+  /// nascono private; le note pre-esistenti sono state rese pubbliche in migration.
+  isPublic         Boolean  @default(false)
+  /// Id utenti (FK libera come authorId) autorizzati a vedere E co-editare una nota
+  /// privata. Scalare per compatibilità con il select generico del sidecar collab.
+  allowedViewerIds String[] @default([])
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  noteTasks NoteTask[]
+
+  @@unique([organizationId, externalId])
+  @@index([clientId])
+  @@index([leadId])
+  @@index([projectId])
+  /// Copre listInFolder (filtro per folderId, ordinata per sortOrder): il
+  /// prefisso sinistro serve anche le query che filtrano solo su folderId,
+  /// quindi sostituisce il precedente indice singolo su folderId.
+  @@index([folderId, sortOrder])
+  /// Ogni listing del modulo note filtra per `kind` (default NOTE): senza
+  /// indice la board pagherebbe un seq scan crescente al crescere della KB.
+  @@index([kind])
+  @@index([deletedAt])
+}
+
+/// Collegamento N:N tra Note e Task (una nota può essere collegata a più task
+/// e un task può avere più note collegate) — sostituisce il vecchio Note.taskId
+/// scalare, che permetteva un solo task per nota.
+model NoteTask {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  noteId         String
+  note           Note         @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  /// FK libera (scalare, nessuna relazione Prisma) verso Task — stesso pattern
+  /// delle altre FK di Note (clientId, projectId, ecc.).
+  taskId         String
+
+  createdAt DateTime @default(now())
+
+  @@unique([noteId, taskId])
+  @@index([taskId])
+  @@index([organizationId])
+}
+
+/// Cartella per organizzare le note nella board stile "Drive" (drag&drop,
+/// annidabile). Visibilità per-cartella (isPublic/allowedViewerIds), ereditata
+/// dalla catena di antenati — vedi note-folder.service listNoteFolders.
+model NoteFolder {
+  id               String       @id @default(cuid())
+  organizationId   String       @default(dbgenerated("hub_current_organization_id()"))
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  name             String
+  /// Sezione dell'albero: NOTE (board Note) o KNOWLEDGE (Knowledge Base). Le
+  /// sottocartelle ereditano il kind del padre; immutabile dopo la creazione.
+  kind             NoteKind     @default(NOTE)
+  /// Cartella padre (FK libera, auto-referenziata); null = cartella di primo livello.
+  parentId         String?
+  createdById      String
+  sortOrder        Int          @default(0)
+  /// Visibilità: stessa semantica di Note.isPublic. Le cartelle nuove nascono private
+  /// (solo creatore); le pre-esistenti sono state rese pubbliche in migration. La
+  /// visibilità è ereditata: una cartella è raggiungibile solo se anche tutti gli
+  /// antenati sono visibili (vedi note-folder.service listNoteFolders).
+  isPublic         Boolean      @default(false)
+  /// Id utenti autorizzati a vedere e gestire la cartella privata (scalare, FK libera).
+  allowedViewerIds String[]     @default([])
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  deletedAt        DateTime?
+
+  @@index([parentId])
+  @@index([createdById])
+  /// Ogni listing delle cartelle filtra per sezione (albero Note o KB).
+  @@index([kind])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Attività personale stile Todoist (sezione Attività, sotto il Calendario).
+/// Solo personale: la vede e la modifica unicamente `ownerId`, senza bypass
+/// per owner/admin. Più leggera di un Task (niente codice, workspace, colonne):
+/// può puntare a un Task, ma i due stati restano indipendenti.
+model Activity {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  /// Proprietario (FK libera verso User): l'unico che vede l'attività.
+  ownerId        String
+  title          String
+  notes          String?
+  /// Scadenza in UTC; null = "Posta in arrivo". Con `allDay` vale la
+  /// mezzanotte Europe/Rome del giorno (stessa convenzione di CalendarEvent).
+  dueAt          DateTime?
+  allDay         Boolean      @default(true)
+  /// p1 = urgent … p4 = low (default, come Todoist).
+  priority       TaskPriority @default(low)
+  /// Ordine manuale (drag) dentro il giorno o la Posta in arrivo.
+  sortOrder      Int          @default(0)
+  completedAt    DateTime?
+  /// Ricorrenza: "day:N", "week:N", "month:N", "year:N" o "weekdays" (lun-ven).
+  /// Completare un'attività ricorrente crea la successiva (vedi activity.recurrence.ts).
+  recurrence     String?
+  /// Promemoria (istante UTC): notifica in-app al proprietario, dal cron.
+  reminderAt     DateTime?
+  /// Quando il promemoria è partito; null = ancora da inviare.
+  reminderSentAt DateTime?
+  /// Collegamenti opzionali, FK libere come in Note. Il task non viene
+  /// toccato quando l'attività si completa.
+  taskId         String?
+  clientId       String?
+  leadId         String?
+  projectId      String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  /// Copre tutte le viste (Oggi, 7 giorni, Posta in arrivo, Completate).
+  @@index([ownerId, completedAt, dueAt])
+  @@index([taskId])
+  /// Copre lo sweep dei promemoria (cron).
+  @@index([reminderSentAt, reminderAt])
+  @@index([organizationId])
+}
+
+/// Stato risposta partecipante a un evento (feature 10).
+enum ParticipantStatus {
+  invited
+  accepted
+  declined
+  tentative
+}
+
+/// Evento del calendario interno (feature 10).
+model CalendarEvent {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  title          String
+  description    String?
+  startAt        DateTime
+  endAt          DateTime
+  allDay         Boolean      @default(false)
+  clientId       String?
+  leadId         String?
+  projectId      String?
+
+  /// Interessati esterni (non utenti HUB): solo email, invitati anche nel link Google Calendar.
+  externalGuestEmails String[] @default([])
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  participants CalendarEventParticipant[]
+
+  @@index([startAt])
+  @@index([clientId])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Partecipante interno a un evento (feature 10).
+model CalendarEventParticipant {
+  id             String            @id @default(cuid())
+  organizationId String            @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization      @relation(fields: [organizationId], references: [id])
+  eventId        String
+  event          CalendarEvent     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId         String
+  status         ParticipantStatus @default(invited)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@unique([eventId, userId])
+  @@index([userId])
+  @@index([organizationId])
+}
+
+/// Stato di una proposta di call (feature: proposte di call).
+enum CallProposalStatus {
+  pending
+  confirmed
+  cancelled
+}
+
+/// Proposta di call con più orari candidati, da confermare da un organizzatore
+/// interno una volta raccolte le disponibilità (feature: proposte di call).
+model CallProposal {
+  id             String             @id @default(cuid())
+  organizationId String             @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization       @relation(fields: [organizationId], references: [id])
+  title          String
+  description    String?
+  clientId       String?
+  status         CallProposalStatus @default(pending)
+
+  /// Destinatari interni HUB taggati su Discord (solo id, come externalGuestEmails
+  /// su CalendarEvent — nessuna relazione, il voto vive in CallProposalVote).
+  invitedUserIds String[] @default([])
+
+  /// Interessati esterni (non utenti HUB): stesso pattern di CalendarEvent.externalGuestEmails.
+  /// Se presenti, diventano guest sul CalendarEvent creato alla conferma.
+  externalGuestEmails String[] @default([])
+
+  /// Token per il link pubblico /call/<token>; null se mai condivisa esternamente.
+  /// Non hashato (a differenza di ApiToken): il blast radius è "vedi 2-5 orari,
+  /// seleziona quelli che vanno bene o rifiuta", non accesso API.
+  publicToken String? @unique
+
+  /// Selezione del destinatario esterno anonimo (può indicarne più di uno) ed
+  /// eventuale rifiuto esplicito ("nessuno va bene"). Campi scalari, stesso
+  /// stile "no relation" di externalGuestEmails: il link pubblico rappresenta
+  /// un unico destinatario, non serve tracciare per-persona.
+  externalSelectedSlotIds String[]  @default([])
+  externalDeclinedAt      DateTime?
+
+  /// Slot vincente + evento creato alla conferma (solo lato organizzatore
+  /// autenticato). Campi scalari, no relation formale, stesso stile di
+  /// externalGuestEmails.
+  confirmedSlotId  String?
+  confirmedEventId String?
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  slots CallProposalSlot[]
+
+  @@index([clientId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Orario candidato di una CallProposal (2-5 per proposta, vincolo applicativo).
+model CallProposalSlot {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  proposalId     String
+  proposal       CallProposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  startAt        DateTime
+  endAt          DateTime
+  createdAt      DateTime     @default(now())
+
+  votes CallProposalVote[]
+
+  @@index([proposalId])
+  @@index([organizationId])
+}
+
+/// Voto "disponibile" di un utente INTERNO su uno slot (il destinatario
+/// esterno usa invece CallProposal.externalSelectedSlotIds). Presenza riga =
+/// disponibile; assenza = non disponibile (no tri-state).
+model CallProposalVote {
+  id             String           @id @default(cuid())
+  organizationId String           @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization     @relation(fields: [organizationId], references: [id])
+  slotId         String
+  slot           CallProposalSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  userId         String
+  createdAt      DateTime         @default(now())
+
+  @@unique([slotId, userId])
+  @@index([userId])
+  @@index([organizationId])
+}
+
+/// Stato spesa (feature 15).
+enum ExpenseStatus {
+  draft
+  paid
+}
+
+/// Frequenza di ricorrenza di un costo fisso (feature 22).
+enum FixedCostFrequency {
+  monthly
+  quarterly
+  semiannual
+  annual
+}
+
+/// Costo ricorrente previsto (feature 22). Puo generare Expense draft se
+/// autoCreateExpense e attivo; non genera Payment/MoneyMovement direttamente.
+model FixedCost {
+  id                       String             @id @default(cuid())
+  organizationId           String             @default(dbgenerated("hub_current_organization_id()"))
+  organization             Organization       @relation(fields: [organizationId], references: [id])
+  name                     String
+  description              String?
+  amount                   Decimal            @db.Decimal(14, 2)
+  currency                 String             @default("EUR")
+  frequency                FixedCostFrequency
+  startDate                DateTime?
+  endDate                  DateTime?
+  categoryId               String?
+  supplierName             String?
+  projectId                String?
+  clientId                 String?
+  isActive                 Boolean            @default(true)
+  autoCreateExpense        Boolean            @default(false)
+  paidFromAccountId        String?
+  lastGeneratedExpenseDate DateTime?
+  notes                    String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  generatedExpenses Expense[]
+
+  @@index([isActive])
+  @@index([autoCreateExpense, isActive])
+  @@index([categoryId])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Entrata ricorrente prevista. Solo previsionale: non genera MoneyMovement.
+model RecurringIncome {
+  id             String             @id @default(cuid())
+  organizationId String             @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization       @relation(fields: [organizationId], references: [id])
+  name           String
+  description    String?
+  amount         Decimal            @db.Decimal(14, 2)
+  currency       String             @default("EUR")
+  frequency      FixedCostFrequency
+  startDate      DateTime?
+  endDate        DateTime?
+  sourceName     String?
+  projectId      String?
+  clientId       String?
+  isActive       Boolean            @default(true)
+  notes          String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([isActive])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Categoria di spesa gestita (feature 15).
+model ExpenseCategory {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  color          String?
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  expenses Expense[]
+
+  @@index([organizationId])
+}
+
+/// Costo in uscita (feature 15). Una spesa pagata genera un movimento in uscita.
+model Expense {
+  id                String           @id @default(cuid())
+  organizationId    String           @default(dbgenerated("hub_current_organization_id()"))
+  organization      Organization     @relation(fields: [organizationId], references: [id])
+  description       String
+  categoryId        String?
+  category          ExpenseCategory? @relation(fields: [categoryId], references: [id])
+  amount            Decimal          @db.Decimal(14, 2)
+  currency          String           @default("EUR")
+  status            ExpenseStatus    @default(draft)
+  expenseDate       DateTime         @default(now())
+  paidFromAccountId String?
+  projectId         String?
+  clientId          String?
+  supplierName      String?
+  incurredByUserId  String?
+  notes             String?
+  moneyMovementId   String?
+  fixedCostId       String?
+  fixedCost         FixedCost?       @relation(fields: [fixedCostId], references: [id], onDelete: SetNull)
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([fixedCostId, expenseDate])
+  @@index([categoryId])
+  @@index([status])
+  @@index([projectId])
+  @@index([fixedCostId])
+  @@index([deletedAt])
+  @@index([organizationId])
+  /// Copre il trend mensile spese (range su expenseDate, status=paid): la coda
+  /// del vincolo @@unique non serve a un range su expenseDate da solo.
+  @@index([expenseDate])
+}
+
+/// Stato pagamento (feature 08).
+enum PaymentStatus {
+  expected
+  received
+  partial
+  failed
+  cancelled
+}
+
+/// Metodo di pagamento (solo informativo, feature 08).
+enum PaymentMethod {
+  bank_transfer
+  cash
+  card
+  paypal
+  stripe
+  other
+}
+
+/// Pagamento manuale in entrata (feature 08).
+model Payment {
+  id              String        @id @default(cuid())
+  organizationId  String        @default(dbgenerated("hub_current_organization_id()"))
+  organization    Organization  @relation(fields: [organizationId], references: [id])
+  clientId        String
+  invoiceId       String?
+  projectId       String?
+  amount          Decimal       @db.Decimal(14, 2)
+  currency        String        @default("EUR")
+  method          PaymentMethod @default(bank_transfer)
+  status          PaymentStatus @default(expected)
+  paymentDate     DateTime?
+  expectedDate    DateTime?
+  notes           String?
+  moneyMovementId String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([clientId])
+  @@index([invoiceId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([expectedDate])
+  @@index([createdAt])
+  /// Copre il trend mensile incassi (range su paymentDate, status=received).
+  @@index([paymentDate])
+  @@index([organizationId])
+}
+
+/// Tipo di contenitore di soldi (feature 09).
+enum MoneyAccountType {
+  company_account
+  cash
+  founder_wallet
+  receivable
+  payable
+  tax_reserve
+  project_budget
+  other
+}
+
+/// Contenitore logico di denaro. Il saldo è derivato dai movimenti (feature 09).
+model MoneyAccount {
+  id             String           @id @default(cuid())
+  organizationId String           @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization     @relation(fields: [organizationId], references: [id])
+  name           String
+  type           MoneyAccountType @default(other)
+  currency       String           @default("EUR")
+  initialBalance Decimal          @default(0) @db.Decimal(14, 2)
+  isActive       Boolean          @default(true)
+  notes          String?
+  /// Proprietario del conto (FK libera → User): valorizzato = conto personale
+  /// dell'utente (es. wallet socio, conto tasse personale); null = conto
+  /// aziendale. Usato dalla finanza personale per i conti selezionabili.
+  ownerUserId    String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([isActive])
+  @@index([deletedAt])
+  @@index([ownerUserId])
+  @@index([organizationId])
+}
+
+/// Movimento di denaro manuale tra conti o da/verso l'esterno (feature 09).
+model MoneyMovement {
+  id                String       @id @default(cuid())
+  organizationId    String       @default(dbgenerated("hub_current_organization_id()"))
+  organization      Organization @relation(fields: [organizationId], references: [id])
+  fromAccountId     String?
+  toAccountId       String?
+  clientId          String?
+  projectId         String?
+  invoiceId         String?
+  paymentId         String?
+  expenseId         String?
+  /// FK libera → PersonalInvoice: valorizzata quando il movimento è l'incasso
+  /// di una fattura personale (generato dal prossimo step).
+  personalInvoiceId String?
+  amount            Decimal      @db.Decimal(14, 2)
+  currency          String       @default("EUR")
+  movementDate      DateTime     @default(now())
+  reason            String?
+  notes             String?
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([fromAccountId])
+  @@index([toAccountId])
+  @@index([clientId])
+  @@index([expenseId])
+  @@index([paymentId])
+  @@index([personalInvoiceId])
+  @@index([deletedAt])
+  @@index([movementDate])
+  @@index([organizationId])
+}
+
+/// Stato fattura (feature 07).
+enum InvoiceStatus {
+  draft
+  issued
+  partially_paid
+  paid
+  overdue
+  cancelled
+}
+
+/// Fattura registrata manualmente (feature 07). HUB non genera il PDF/XML.
+model Invoice {
+  id             String        @id @default(cuid())
+  organizationId String        @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  clientId       String
+  client         Client        @relation(fields: [clientId], references: [id])
+  projectId      String?
+  quoteId        String?
+  issuedByUserId String
+  number         String
+  /// Chi possiede la numerazione di questo numero: l'id dell'emittente (modalità
+  /// professionista) oppure "organization" (modalità azienda). Mai cambiato dopo la creazione.
+  numberingScope String
+  status         InvoiceStatus @default(draft)
+  issueDate      DateTime?
+  dueDate        DateTime?
+  currency       String        @default("EUR")
+
+  subtotalAmount Decimal @default(0) @db.Decimal(12, 2)
+  discountAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  issuerTaxRegime               String
+  contributoPrevidenzialeRate   Decimal @default(0) @db.Decimal(5, 2)
+  contributoPrevidenzialeAmount Decimal @default(0) @db.Decimal(12, 2)
+  taxRate                       Decimal @default(0) @db.Decimal(5, 2)
+  taxAmount                     Decimal @default(0) @db.Decimal(12, 2)
+  marcaDaBolloApplied           Boolean @default(false)
+  marcaDaBolloAmount            Decimal @default(0) @db.Decimal(6, 2)
+  totalAmount                   Decimal @default(0) @db.Decimal(12, 2)
+  paidAmount                    Decimal @default(0) @db.Decimal(12, 2)
+
+  notes String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  lines InvoiceLine[]
+
+  @@unique([organizationId, numberingScope, number])
+  @@index([clientId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([dueDate])
+  @@index([createdAt])
+}
+
+/// Riga di fattura (mirror di QuoteLine).
+model InvoiceLine {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  invoiceId      String
+  invoice        Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  position       Int          @default(0)
+  title          String
+  description    String?
+  quantity       Decimal      @db.Decimal(12, 2)
+  unitPrice      Decimal      @db.Decimal(12, 2)
+  taxRate        Decimal      @default(0) @db.Decimal(5, 2)
+  discountAmount Decimal      @default(0) @db.Decimal(12, 2)
+  lineTotal      Decimal      @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([invoiceId])
+  @@index([organizationId])
+}
+
+/// Stato preventivo (feature 06).
+enum QuoteStatus {
+  draft
+  sent
+  accepted
+  invoiced
+  rejected
+  expired
+  cancelled
+}
+
+/// Preventivo (feature 06). Totali calcolati dalle righe + regime emittente.
+model Quote {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  clientId       String
+  client         Client       @relation(fields: [clientId], references: [id])
+  projectId      String?
+  issuedByUserId String
+  number         String
+  title          String?
+  status         QuoteStatus  @default(draft)
+  issueDate      DateTime?
+  validUntil     DateTime?
+  currency       String       @default("EUR")
+
+  subtotalAmount Decimal @default(0) @db.Decimal(12, 2)
+  discountAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  // Snapshot fiscale (vedi feature 21)
+  issuerTaxRegime               String
+  contributoPrevidenzialeRate   Decimal @default(0) @db.Decimal(5, 2)
+  contributoPrevidenzialeAmount Decimal @default(0) @db.Decimal(12, 2)
+  taxRate                       Decimal @default(0) @db.Decimal(5, 2)
+  taxAmount                     Decimal @default(0) @db.Decimal(12, 2)
+  marcaDaBolloApplied           Boolean @default(false)
+  marcaDaBolloAmount            Decimal @default(0) @db.Decimal(6, 2)
+  totalAmount                   Decimal @default(0) @db.Decimal(12, 2)
+
+  notes      String?
+  terms      String?
+  acceptedAt DateTime?
+  rejectedAt DateTime?
+
+  // --- Documento preventivo (editor, feature quote-editor) ---
+  /// Sottotitolo e oggetto mostrati in copertina dal template del documento.
+  subtitle       String?
+  subject        String?
+  /// Introduzione rich-text del documento (HTML sanitizzato lato service).
+  introHtml      String?
+  /// Timeline di progetto: array ORDINATO di `{ label, period }`.
+  /// Non-null con default `[]`: il repository non usa mai `Prisma.DbNull`,
+  /// quindi "nessuna timeline" è la lista vuota, non NULL.
+  timelineItems  Json    @default("[]")
+  /// Sezioni standard del documento: array di
+  /// `{ key, enabled, position, contentHtml? }` (chiavi in quote.schema.ts).
+  /// Stessa dottrina non-null di timelineItems.
+  sectionsConfig Json    @default("[]")
+  /// Template di rendering del documento. Le righe preesistenti all'editor
+  /// restano su "legacy-pdflib" (vedi migration quote_document_v1), le nuove
+  /// nascono sul template standard.
+  templateId     String  @default("qursor-standard-v1")
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  lines    QuoteLine[]
+  pdfs     QuotePdf[]
+  clauses  QuoteClause[]
+  versions QuoteVersion[]
+
+  @@unique([organizationId, number])
+  @@index([clientId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([validUntil])
+  /// Copre l'ordinamento di default della lista preventivi.
+  @@index([createdAt])
+}
+
+/// Riga di preventivo (feature 06). lineTotal = imponibile netto (no IVA).
+model QuoteLine {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  quoteId        String
+  quote          Quote        @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  position       Int          @default(0)
+  title          String
+  description    String?
+  quantity       Decimal      @db.Decimal(12, 2)
+  unitPrice      Decimal      @db.Decimal(12, 2)
+  taxRate        Decimal      @default(0) @db.Decimal(5, 2)
+  discountAmount Decimal      @default(0) @db.Decimal(12, 2)
+  lineTotal      Decimal      @db.Decimal(12, 2)
+
+  // --- Documento preventivo (editor, feature quote-editor) ---
+  /// Sottotitolo e deliverable della fase, mostrati dal template.
+  subtitle        String?
+  deliverable     String?
+  /// Giornate stimate: SOLO presentazione, non entra MAI nei totali (che
+  /// restano quantity * unitPrice - discountAmount).
+  effortDays      Decimal? @db.Decimal(6, 2)
+  /// Descrizione rich-text della fase. `description` resta la proiezione in
+  /// testo semplice di questo campo (derivata nel service): la usano la
+  /// conversione in fattura e il PDF legacy pdf-lib.
+  descriptionHtml String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([quoteId])
+  @@index([organizationId])
+}
+
+/// Clausola selezionata su un preventivo (feature quote-editor). Snapshot
+/// all'inserimento: il testo vive qui, slegato dalla libreria di origine, così
+/// modificare un QuoteClauseTemplate non riscrive i preventivi già emessi.
+model QuoteClause {
+  id               String       @id @default(cuid())
+  organizationId   String       @default(dbgenerated("hub_current_organization_id()"))
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  quoteId          String
+  quote            Quote        @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  position         Int          @default(0)
+  title            String
+  bodyHtml         String
+  /// Template di provenienza (FK libera verso QuoteClauseTemplate, nessuna
+  /// relation Prisma): serve a ricordare l'origine, non a seguirne le modifiche.
+  sourceTemplateId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([quoteId])
+  @@index([organizationId])
+}
+
+/// Libreria riutilizzabile di clausole (feature quote-editor): il catalogo da
+/// cui si pescano le QuoteClause di un preventivo.
+model QuoteClauseTemplate {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  title          String
+  bodyHtml       String
+  position       Int          @default(0)
+  isActive       Boolean      @default(true)
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Versione immutabile di un preventivo (feature quote-editor): snapshot JSON
+/// completo del documento al momento della generazione. Niente `updatedAt` né
+/// `deletedAt`, stessa dottrina di AuditLog: è la catena di versioni a fare da
+/// traccia del contenuto, quindi non si riscrive.
+model QuoteVersion {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  quoteId        String
+  quote          Quote        @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  versionNumber  Int
+  /// Documento completo in forma JSON-safe (numeri, non Decimal; stringhe ISO,
+  /// non Date) — vedi QuoteDocumentSnapshot in quote.types.ts.
+  snapshot       Json
+  templateId     String
+  /// Asset referenziati dallo snapshot (logo, immagini): chiave → metadati.
+  assetManifest  Json         @default("{}")
+
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  pdf QuotePdf?
+
+  @@unique([quoteId, versionNumber])
+  @@index([quoteId])
+  @@index([organizationId])
+}
+
+/// PDF generato per un preventivo (feature 06). File sullo storage configurato.
+model QuotePdf {
+  id             String        @id @default(cuid())
+  organizationId String        @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  quoteId        String
+  quote          Quote         @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  version        Int
+  fileName       String
+  storageBackend String
+  storageKey     String
+  fileSize       Int
+  generatedById  String?
+  createdAt      DateTime      @default(now())
+  /// Versione del documento da cui è stato reso questo PDF (feature
+  /// quote-editor). Nullable: i PDF generati prima dell'editor non hanno una
+  /// QuoteVersion e restano a null. `onDelete: SetNull` — cancellare una
+  /// versione non deve portarsi via il file già consegnato al cliente.
+  quoteVersionId String?       @unique
+  quoteVersion   QuoteVersion? @relation(fields: [quoteVersionId], references: [id], onDelete: SetNull)
+
+  @@unique([quoteId, version])
+  @@index([quoteId])
+  @@index([organizationId])
+}
+
+/// Stato task (feature 05).
+enum TaskStatus {
+  todo
+  in_progress
+  blocked
+  review
+  done
+  cancelled
+  archived
+}
+
+/// Priorità task (feature 05).
+enum TaskPriority {
+  low
+  medium
+  high
+  urgent
+}
+
+/// Classificazione del task (stile Jira): `task` è il default, null = tipo tolto a mano.
+enum TaskType {
+  task
+  bug
+  feature
+  analysis
+  idea
+}
+
+/// Workspace kanban (feature 07). Raccolta nominata di task, pubblica o privata.
+model KanbanWorkspace {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  /// Prefisso breve per i codici task (es. "HUB"). Null = nessun codice generato.
+  key            String?
+  /// Contatore progressivo dei task creati in questo workspace (usato per generare i codici).
+  taskCount      Int          @default(0)
+  /// false = workspace di team (visibile a tutti); true = privato, visibile solo al creatore.
+  isPrivate      Boolean      @default(false)
+  createdById    String
+  sortOrder      Int          @default(0)
+  deletedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([createdById])
+  @@index([isPrivate, deletedAt])
+  @@index([organizationId])
+}
+
+/// Colonna kanban personalizzabile, per-workspace (feature 07). I nomi NON sono
+/// condivisi tra workspace: ogni workspace ha le sue colonne. Alla creazione di
+/// un workspace vengono seminate 5 colonne di default (Da fare, In corso,
+/// Bloccato, In revisione, Fatto). `status` mappa la colonna a uno stato del task
+/// tenuto in sync su `Task.status` per le viste non-board (lista/progetti/dashboard);
+/// `status = done` ⇒ colonna di completamento (fa scattare timeline task_completed,
+/// auto-archivio dei done vecchi e i conteggi "chiuso").
+model KanbanColumn {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  workspaceId    String
+  name           String
+  sortOrder      Int          @default(0)
+  status         TaskStatus   @default(in_progress)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  @@index([workspaceId, deletedAt])
+  @@index([organizationId])
+}
+
+/// Attività operativa (feature 05). Collegabile a progetto e/o cliente.
+model Task {
+  id                  String       @id @default(cuid())
+  organizationId      String       @default(dbgenerated("hub_current_organization_id()"))
+  organization        Organization @relation(fields: [organizationId], references: [id])
+  clientId            String?
+  projectId           String?
+  assignedToId        String?
+  /// Se valorizzato, il task è privato e visibile solo a questo utente (kanban personale). Null = pubblico.
+  ownerId             String?
+  /// Workspace kanban a cui appartiene il task (null = non assegnato ad alcun workspace).
+  workspaceId         String?
+  /// Colonna kanban (per-workspace) in cui si trova il task. Null = non su nessuna
+  /// board (es. task senza workspace, o stato cancelled). `status` resta sincronizzato
+  /// con la colonna per le viste non-board.
+  columnId            String?
+  /// Codice univoco nell'azienda, sempre presente e mai cambiato: "HUB-12" (prefisso +
+  /// contatore del workspace) se il task nasce in un workspace con prefisso, altrimenti
+  /// "TASK-n" dal contatore dell'azienda (`OrganizationSettings.taskCodeNextSequence`).
+  /// Il prefisso TASK è riservato.
+  code                String
+  /// ID esterno per import idempotenti (es. "claude:docs/plans/x.md#setup-db").
+  /// Chi importa fa lookup qui e aggiorna invece di duplicare (stesso pattern di
+  /// Communication.externalId). Namespace obbligatorio - vedi externalIdSchema.
+  externalId          String?
+  title               String
+  description         String?
+  status              TaskStatus   @default(todo)
+  /// Ordinamento manuale (drag) del task all'interno della sua colonna kanban.
+  sortOrder           Int          @default(0)
+  /// Ordinamento manuale (drag) del task dentro il suo giorno nella vista mobile
+  /// planner (/kanban/mobile). Indipendente da sortOrder: il planner raggruppa
+  /// per giorno (dueDate), la board per colonna.
+  plannerOrder        Int          @default(0)
+  /// Ultimo cambio di colonna/stato: alimenta l'indicatore di anzianità sulla board.
+  statusChangedAt     DateTime     @default(now())
+  /// Timestamp dell'ultimo promemoria "task fermo" inviato (null = mai). Insieme a
+  /// staleReminderStep alimenta il backoff Fibonacci del reminder Discord/in-app
+  /// (vedi sweepStaleTaskReminders); azzerato ogni volta che statusChangedAt
+  /// cambia, perché un nuovo movimento sulla board significa che il task non è
+  /// più fermo e la cadenza deve ripartire da capo.
+  staleReminderSentAt DateTime?
+  /// Indice nella sequenza di Fibonacci usata per il backoff del promemoria
+  /// "task fermo" (0 = mai ancora inviato). Azzerato insieme a staleReminderSentAt.
+  staleReminderStep   Int          @default(0)
+  priority            TaskPriority @default(medium)
+  /// Classificazione stile Jira. Default `task` (TASK-100, i task esistenti
+  /// senza tipo sono stati portati a `task`); null = tipo tolto a mano.
+  type                TaskType?    @default(task)
+  /// Data di inizio pianificata (opzionale, indipendente da dueDate/scadenza).
+  startDate           DateTime?
+  dueDate             DateTime?
+  estimatedHours      Decimal?     @db.Decimal(8, 2)
+  actualHours         Decimal      @default(0) @db.Decimal(8, 2)
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+  /// Se valorizzato, il task (tipicamente completato) è archiviato: sparisce
+  /// dalla board ma resta consultabile. Distinto da `deletedAt`/status
+  /// "archived", che invece rappresentano l'eliminazione (cestino).
+  archivedAt  DateTime?
+
+  @@unique([organizationId, externalId])
+  @@unique([organizationId, code])
+  @@index([projectId])
+  @@index([clientId])
+  @@index([assignedToId])
+  @@index([ownerId])
+  @@index([workspaceId])
+  @@index([columnId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([archivedAt])
+  @@index([dueDate])
+  @@index([startDate])
+  /// Copre archiveStaleDone (range su statusChangedAt, ogni lettura board) e
+  /// l'ordinamento secondario di staleTasks/myOpenTasks.
+  @@index([statusChangedAt])
+  /// Copre le query board (listBoard/listPersonalBoard/listArchived...): filtro
+  /// per workspace + archiviato/non archiviato, ordinate per sortOrder.
+  @@index([workspaceId, archivedAt, sortOrder])
+  /// Copre listPlanner (vista mobile /kanban/mobile), ordinata per plannerOrder.
+  @@index([plannerOrder])
+  /// Copre findStaleReminderCandidates (sweep lazy dei promemoria "task fermo").
+  @@index([staleReminderStep, staleReminderSentAt])
+}
+
+/// Commento generico su entità (client/project/task). Pattern polimorfico
+/// entityType+entityId come Attachment/TimelineEvent.
+model Comment {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  entityType     String // "client" | "project" | "task"
+  entityId       String
+  authorId       String?
+  body           String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  @@index([entityType, entityId])
+  @@index([organizationId])
+}
+
+/// Voce di tempo lavorato su un task. actualHours del task = Σ minutes / 60.
+model TaskTimeEntry {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  taskId         String
+  userId         String?
+  minutes        Int
+  note           String?
+  workedAt       DateTime
+  createdAt      DateTime     @default(now())
+  deletedAt      DateTime?
+
+  @@index([taskId])
+  @@index([organizationId])
+}
+
+/// Sotto-attività di un task: solo titolo + fatto/non fatto, ordinabile manualmente.
+model Subtask {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  taskId         String
+  title          String
+  done           Boolean      @default(false)
+  sortOrder      Int          @default(0)
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  @@index([taskId])
+  @@index([organizationId])
+}
+
+enum CommunicationKind {
+  email
+  call
+  meeting
+}
+
+enum CommunicationDirection {
+  inbound
+  outbound
+  internal
+}
+
+/// Comunicazioni con il cliente o il lead (outreach): email (in/out) e summary
+/// delle call. Esattamente uno tra clientId e leadId è valorizzato. Il `body`
+/// è testo pulito, pronto per ricerca full-text (colonna searchVector aggiunta
+/// nella migration) e in futuro per contesto LLM/embedding.
+model Communication {
+  id              String                 @id @default(cuid())
+  organizationId  String                 @default(dbgenerated("hub_current_organization_id()"))
+  organization    Organization           @relation(fields: [organizationId], references: [id])
+  clientId        String?
+  leadId          String?
+  contactId       String?
+  kind            CommunicationKind
+  direction       CommunicationDirection @default(internal)
+  subject         String?
+  body            String
+  occurredAt      DateTime
+  fromAddress     String?
+  toAddresses     String?
+  durationMinutes Int?
+  externalId      String?
+  metadata        Json?
+  createdById     String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  deletedAt       DateTime?
+
+  @@unique([organizationId, externalId])
+  @@index([clientId, occurredAt])
+  @@index([leadId, occurredAt])
+}
+
+/// Account email per-utente: credenziali IMAP/SMTP cifrate (AES-256-GCM),
+/// usato per sync delle email in ingresso e invio dalla board.
+model EmailAccount {
+  id                String       @id @default(cuid())
+  organizationId    String       @default(dbgenerated("hub_current_organization_id()"))
+  organization      Organization @relation(fields: [organizationId], references: [id])
+  userId            String
+  user              User         @relation(fields: [userId], references: [id])
+  label             String
+  emailAddress      String
+  imapHost          String       @default("imaps.aruba.it")
+  imapPort          Int          @default(993)
+  smtpHost          String       @default("smtps.aruba.it")
+  smtpPort          Int          @default(465)
+  encryptedPassword String
+  lastSyncAt        DateTime?
+  syncEnabled       Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  deletedAt         DateTime?
+
+  @@unique([organizationId, userId, emailAddress])
+  @@index([userId, deletedAt])
+}
+
+/// Stato progetto (feature 04).
+enum ProjectStatus {
+  draft
+  active
+  paused
+  completed
+  cancelled
+  archived
+}
+
+/// Progetto collegato a un cliente (feature 04).
+model Project {
+  id             String        @id @default(cuid())
+  organizationId String        @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  clientId       String
+  client         Client        @relation(fields: [clientId], references: [id])
+  name           String
+  description    String?
+  status         ProjectStatus @default(draft)
+  startDate      DateTime?
+  endDate        DateTime?
+  estimatedHours Decimal?      @db.Decimal(8, 2)
+  // Calcolato (Σ task.actualHours) dal service quando arriva il modulo Task.
+  actualHours    Decimal       @default(0) @db.Decimal(8, 2)
+  // Contatore manuale delle ore già fatturate; da fatturare = max(0, actualHours - billedHours).
+  billedHours    Decimal       @default(0) @db.Decimal(8, 2)
+  budgetAmount   Decimal?      @db.Decimal(12, 2)
+  currency       String        @default("EUR")
+  // FK → Quote aggiunta nello Step 13 (modulo preventivi).
+  quoteId        String?
+  // Utente responsabile del progetto (nessuna relazione Prisma, come le altre FK verso User).
+  managerId      String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([clientId])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([managerId])
+  /// Copre l'ordinamento di default della ricerca globale sui progetti.
+  @@index([createdAt])
+  @@index([organizationId])
+}
+
+/// Tipo anagrafica cliente.
+enum ClientType {
+  company
+  person
+}
+
+/// Stato del cliente.
+enum ClientStatus {
+  active
+  inactive
+  lost
+  suspended
+  archived
+}
+
+/// Anagrafica cliente — punto di aggregazione del dominio (feature 02).
+model Client {
+  id               String       @id @default(cuid())
+  organizationId   String       @default(dbgenerated("hub_current_organization_id()"))
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  name             String
+  type             ClientType   @default(company)
+  status           ClientStatus @default(active)
+  primaryEmail     String?
+  phone            String?
+  website          String?
+  vatNumber        String?
+  taxCode          String?
+  addressLine1     String?
+  addressLine2     String?
+  city             String?
+  postalCode       String?
+  province         String?
+  country          String?      @default("IT")
+  notes            String?
+  /// Logo del cliente (FK libera verso Attachment, stessa convenzione di
+  /// Attachment.folderId/createdById): usato dall'intestazione del documento
+  /// preventivo. Nessuna relation Prisma, per non legare l'anagrafica al
+  /// modulo allegati.
+  logoAttachmentId String?
+
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  contacts ClientContact[]
+  projects Project[]
+  quotes   Quote[]
+  invoices Invoice[]
+
+  @@index([name])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([organizationId])
+}
+
+/// Etichetta gestita e riutilizzabile (feature 17).
+model Tag {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  color          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  assignments TagAssignment[]
+
+  @@unique([organizationId, name])
+}
+
+/// Associazione polimorfica tag → entità (client | lead | project, estendibile).
+model TagAssignment {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  tagId          String
+  tag            Tag          @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  entityType     String
+  entityId       String
+  createdAt      DateTime     @default(now())
+
+  @@unique([tagId, entityType, entityId])
+  @@index([entityType, entityId])
+  @@index([organizationId])
+}
+
+/// Persona di contatto presso un cliente o un lead (feature 02). Esattamente
+/// uno tra clientId e leadId è valorizzato; alla conversione del lead i suoi
+/// contatti vengono riassegnati al Client creato (vedi lead.service.ts).
+model ClientContact {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  clientId       String?
+  client         Client?      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  leadId         String?
+  firstName      String
+  lastName       String?
+  role           String?
+  email          String?
+  phone          String?
+  isPrimary      Boolean      @default(false)
+  notes          String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([clientId])
+  @@index([leadId])
+  @@index([organizationId])
+}
+
+/// Azienda: il livello sopra i dati (docs/roadmap/v2/PIANI_E_MULTI_AZIENDA.md).
+/// In A1 ogni database ne ha una sola, id fisso "default-organization"
+/// (DEFAULT_ORGANIZATION_ID in src/lib/organization.ts).
+model Organization {
+  id        String    @id @default(cuid())
+  name      String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  /// Come e' nata l'azienda: "platform" (pannello, seed, Qursor) o "self_registration" (C1).
+  signupSource String @default("platform")
+
+  settings    OrganizationSettings?
+  memberships Membership[]
+
+  attachments               Attachment[]
+  fileFolders               FileFolder[]
+  fileShares                FileShare[]
+  fileShareSubmissions      FileShareSubmission[]
+  leads                     Lead[]
+  candidates                Candidate[]
+  interviews                Interview[]
+  interviewRatings          InterviewRating[]
+  apiTokens                 ApiToken[]
+  timelineEvents            TimelineEvent[]
+  notes                     Note[]
+  noteTasks                 NoteTask[]
+  noteFolders               NoteFolder[]
+  calendarEvents            CalendarEvent[]
+  calendarEventParticipants CalendarEventParticipant[]
+  activities                Activity[]
+  callProposals             CallProposal[]
+  callProposalSlots         CallProposalSlot[]
+  callProposalVotes         CallProposalVote[]
+  fixedCosts                FixedCost[]
+  recurringIncomes          RecurringIncome[]
+  expenseCategories         ExpenseCategory[]
+  expenses                  Expense[]
+  exportJobs                ExportJob[]
+  importJobs                ImportJob[]
+  invitations               Invitation[]
+  supportAccessGrants       SupportAccessGrant[]
+  payments                  Payment[]
+  moneyAccounts             MoneyAccount[]
+  moneyMovements            MoneyMovement[]
+  invoices                  Invoice[]
+  invoiceLines              InvoiceLine[]
+  quotes                    Quote[]
+  quoteLines                QuoteLine[]
+  quoteClauses              QuoteClause[]
+  quoteClauseTemplates      QuoteClauseTemplate[]
+  quoteVersions             QuoteVersion[]
+  quotePdfs                 QuotePdf[]
+  kanbanWorkspaces          KanbanWorkspace[]
+  collabDocs                CollabDoc[]
+  kanbanColumns             KanbanColumn[]
+  tasks                     Task[]
+  comments                  Comment[]
+  taskTimeEntries           TaskTimeEntry[]
+  subtasks                  Subtask[]
+  communications            Communication[]
+  emailAccounts             EmailAccount[]
+  projects                  Project[]
+  clients                   Client[]
+  tags                      Tag[]
+  tagAssignments            TagAssignment[]
+  clientContacts            ClientContact[]
+  personalClients           PersonalClient[]
+  personalInvoices          PersonalInvoice[]
+  personalTaxPayments       PersonalTaxPayment[]
+  auditLogs                 AuditLog[]
+  userModuleAccess          UserModuleAccess[]
+  notifications             Notification[]
+  subscription              Subscription?
+}
+
+/// Impostazioni dell'azienda, una riga per azienda (era AppSettings, una riga
+/// "singleton" per tutta l'app). Vedi feature 00-impostazioni.
+model OrganizationSettings {
+  organizationId String       @id @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  // Brand condiviso
+  brandName           String  @default("qursor")
+  /// Indirizzo con cui il logo della board si mostra: la route che serve il
+  /// file caricato (`/api/v1/settings/brand-logo?v=…`) quando c'è un upload,
+  /// altrimenti un indirizzo scritto a mano via API. Unico per tutta la board:
+  /// lo condividono la testata dei preventivi di ogni emittente e le pagine
+  /// pubbliche (proposta di call, condivisione file).
+  brandLogoUrl        String?
+  /// Chiave sullo storage del logo caricato dalla pagina Impostazioni.
+  /// `brandLogoUrl` dice DOVE mostrarlo, la chiave dice DOV'È: serve a
+  /// rileggerlo per la stampa e a cancellarlo quando il logo viene sostituito.
+  brandLogoStorageKey String?
+  /// MIME del file caricato: la chiave da sola non lo dice, e la route che
+  /// serve il logo non deve indovinarlo dall'estensione.
+  brandLogoMimeType   String?
+  brandWebsite        String?
+  brandEmail          String?
+  brandPhone          String?
+
+  // Localizzazione
+  timezone        String @default("Europe/Rome")
+  defaultCurrency String @default("EUR")
+  locale          String @default("it-IT")
+  dateFormat      String @default("DD/MM/YYYY")
+
+  // Preventivi (numerazione condivisa)
+  quoteNumberPrefix        String  @default("PRV")
+  quoteNumberIncludeYear   Boolean @default(true)
+  quoteNumberNextSequence  Int     @default(1)
+  quoteDefaultTaxRate      Decimal @default(22) @db.Decimal(5, 2)
+  quoteDefaultValidityDays Int     @default(30)
+  // Font del documento preventivo (chiave di src/lib/quote-doc/fonts.ts):
+  // vale per anteprima e PDF, e ogni versione lo congela nel suo snapshot.
+  quoteFontFamily          String  @default("geist")
+
+  // Fiscalità condivisa
+  marcaDaBolloAmount    Decimal @default(2.00) @db.Decimal(6, 2)
+  marcaDaBolloThreshold Decimal @default(77.47) @db.Decimal(8, 2)
+
+  // Fatture. `invoiceDefaultPrefix` è il prefisso della numerazione dell'azienda
+  // (modalità azienda); in modalità professionista il prefisso è della Membership.
+  invoicingMode                InvoicingMode @default(professionista)
+  invoiceDefaultPrefix         String        @default("FT")
+  invoiceDefaultPaymentDueDays Int           @default(30)
+  invoiceDefaultNotes          String?
+  /// Contatore dell'azienda (solo modalità azienda), con reset annuale: stesso schema di Membership.
+  invoiceCurrentYear           Int?
+  invoiceNextSequence          Int           @default(1)
+
+  // Identità fiscale dell'azienda (solo modalità azienda). Email, telefono e sito
+  // sono quelli del brand (brandEmail, brandPhone, brandWebsite).
+  companyLegalName                   String?
+  companyVatNumber                   String?
+  companyTaxCode                     String?
+  companyTaxRegime                   TaxRegime @default(ordinario)
+  companyContributoPrevidenzialeRate Decimal   @default(0) @db.Decimal(5, 2)
+  companySdi                         String?
+  companyPec                         String?
+  companyAddressLine1                String?
+  companyAddressLine2                String?
+  companyCity                        String?
+  companyPostalCode                  String?
+  companyProvince                    String?
+  companyCountry                     String?   @default("IT")
+  companyIban                        String?
+  companyBankName                    String?
+  /// Conto (MoneyAccount, FK libera, senza ownerUserId) su cui accreditare gli incassi delle fatture dell'azienda.
+  companyDefaultMoneyAccountId       String?
+
+  // Connettore Claude (modulo mcp): acceso/spento dalle impostazioni. Null = mai
+  // deciso dai settings → vale il fallback FEATURE_MCP dell'ambiente. Il
+  // token del connettore non sta qui: è un ApiToken come gli altri.
+  mcpEnabled Boolean?
+
+  // Moduli spenti dall'azienda (chiavi di MODULE_KEYS, src/lib/access-control/modules.ts).
+  // Si scrivono per gruppo (TOGGLEABLE_MODULE_GROUPS) dalla scheda Moduli delle
+  // impostazioni. Tolgono il modulo a tutti, owner compreso, come la fascia: i dati restano.
+  disabledModules String[] @default([])
+
+  // Notifiche Discord (vedi modulo notifications). discordEnabled è
+  // l'interruttore generale; ogni evento ha il proprio toggle
+  // discordNotify<Evento>, così aggiungere un nuovo evento in futuro
+  // significa solo aggiungere una colonna con lo stesso prefisso.
+  discordWebhookUrl                  String?
+  discordEnabled                     Boolean @default(false)
+  discordNotifyTaskAssigned          Boolean @default(false)
+  discordNotifyCalendarEvent         Boolean @default(false)
+  discordNotifyCallProposalCreated   Boolean @default(false)
+  discordNotifyCallProposalConfirmed Boolean @default(false)
+  discordNotifyCallProposalDeclined  Boolean @default(false)
+  discordNotifyCallProposalSelected  Boolean @default(false)
+  discordNotifyTaskStale             Boolean @default(false)
+  discordNotifyLeadReceived          Boolean @default(false)
+
+  // Applicazione
+  appDisplayName String @default("HUB")
+  defaultTheme   Theme  @default(light)
+
+  // Task: archiviazione automatica dei completati (0 = disattivata)
+  taskAutoArchiveDays   Int @default(30)
+  // Task: promemoria "fermo da troppo tempo" (backoff Fibonacci, 0 = disattivato)
+  taskStaleReminderDays Int @default(0)
+  // Task: prossimo numero della serie "TASK-n" dei task senza prefisso
+  // (contatore dell'azienda, era la sequence globale task_code_seq).
+  taskCodeNextSequence  Int @default(1)
+
+  // Obiettivo di fatturato mostrato in dashboard (importo e scadenza
+  // opzionali finché non impostati dal widget).
+  revenueGoalEnabled  Boolean   @default(false)
+  revenueGoalAmount   Decimal?  @db.Decimal(12, 2)
+  revenueGoalDeadline DateTime?
+
+  updatedAt   DateTime @updatedAt
+  updatedById String?
+}
+
+/// Utente interno qursor. I dati fiscali/professionali del singolo vivono nel
+/// UserProfile (Step 3 — feature 01-autenticazione), non qui.
+model User {
+  id                String    @id @default(cuid())
+  name              String
+  email             String    @unique
+  passwordHash      String?
+  isActive          Boolean   @default(true)
+  /// Account macchina (connettore, integrazioni): non è una persona e non
+  /// eredita il bypass di "manage" sulla privacy per-item — vede solo gli
+  /// elementi pubblici e i propri, anche con `tasks: manage` (che gli serve
+  /// per poter assegnare). Vedi canAccessItem in src/lib/access-control/core.ts.
+  isServiceAccount  Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+  /// Ultimo cambio di password (recupero). Le sessioni emesse prima non valgono
+  /// più. NULL = mai cambiata: nessun backfill.
+  passwordChangedAt DateTime?
+  /// Ultimo accesso (B5), per l'elenco delle aziende del pannello. Best effort.
+  lastLoginAt       DateTime?
+  /// Quando l'account e' stato anonimizzato (C2). Il filtro di lettura resta deletedAt.
+  erasedAt          DateTime?
+  /// L'azienda da cui e' uscito (C2, id opaco senza FK): serve a cancellare i tombstone con l'azienda e a non contarli come orfani.
+  erasedFromOrganizationId String?
+
+  profile            UserProfile?
+  auditLogs           AuditLog[]
+  memberships         Membership[]
+  emailAccounts       EmailAccount[]
+  passwordResetTokens PasswordResetToken[]
+  accountErasureTokens AccountErasureToken[]
+  platformAdmin       PlatformAdmin?
+  totp                UserTotp?
+}
+
+/// Appartenenza di un utente a un'azienda, col ruolo in quell'azienda. In
+/// A1 ogni utente ne ha una sola: è una regola del codice, non dello schema.
+model Membership {
+  id             String @id @default(cuid())
+  organizationId String @default(dbgenerated("hub_current_organization_id()"))
+  userId         String
+  role           Role   @default(member)
+
+  // Identità fiscale, intestazione e finanza di questa persona in questa azienda.
+
+  // Dati fiscali italiani
+  vatNumber                   String?
+  taxCode                     String?
+  taxRegime                   TaxRegime @default(ordinario)
+  contributoPrevidenzialeRate Decimal   @default(0) @db.Decimal(5, 2)
+
+  // Finanza personale: percentuali di accantonamento tasse, modificabili in
+  // pagina. Calcolo live (nessuno storico): cambiare la % ricalcola tutto.
+  /// % accantonata sull'incassato delle fatture personali. Null = da impostare.
+  personalTaxRate       Decimal? @db.Decimal(5, 2)
+  /// % accantonata sull'incassato delle fatture aziendali emesse dall'utente.
+  companyTaxRate        Decimal? @db.Decimal(5, 2)
+  /// Conto principale PERSONALE scelto nella finanza personale (FK libera → MoneyAccount).
+  personalMainAccountId String?
+  /// Conto tasse PERSONALE scelto nella finanza personale (FK libera → MoneyAccount): il
+  /// suo saldo viene confrontato con le tasse "da pagare" (copertura).
+  personalTaxAccountId  String?
+  /// Conto principale AZIENDALE scelto nella finanza personale (FK libera → MoneyAccount,
+  /// deve essere un conto senza ownerUserId): dove incassare le fatture aziendali emesse.
+  companyMainAccountId  String?
+  /// Conto tasse AZIENDALE scelto nella finanza personale (FK libera → MoneyAccount).
+  companyTaxAccountId   String?
+
+  // Numerazione fatture per-utente con reset annuale
+  invoicePrefix       String?
+  invoiceCurrentYear  Int?
+  invoiceNextSequence Int     @default(1)
+
+  // Conto su cui accreditare i pagamenti received.
+  // La FK → MoneyAccount viene aggiunta nello Step 15 (modulo money).
+  defaultMoneyAccountId String?
+
+  // Contatti
+  email   String?
+  phone   String?
+  website String?
+  pec     String?
+  sdi     String?
+
+  // Indirizzo / sede
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  postalCode   String?
+  province     String?
+  country      String? @default("IT")
+
+  // Dati bancari
+  iban     String?
+  bankName String?
+
+  // PDF
+  logoUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization       @relation(fields: [organizationId], references: [id])
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  moduleAccess UserModuleAccess[]
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+/// Stato di una fattura personale (finanza personale, per-utente).
+enum PersonalInvoiceStatus {
+  issued
+  paid
+  cancelled
+}
+
+/// Cliente personale (finanza personale). Anagrafica PRIVATA del singolo
+/// utente, separata dai Client aziendali: visibile solo al proprietario
+/// (privacy vera, nessun bypass owner/admin — pattern note private).
+model PersonalClient {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  /// Proprietario (FK libera → User). Ogni query filtra su questo campo.
+  userId         String
+  name           String
+  /// P.IVA o codice fiscale, testo libero.
+  vatOrTaxCode   String?
+  email          String?
+  notes          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  @@index([userId, deletedAt])
+  @@index([organizationId])
+}
+
+/// Fattura personale minimale (finanza personale): emessa dall'utente FUORI
+/// dall'azienda verso un cliente personale. Privata come PersonalClient.
+/// L'accantonamento tasse si calcola live: incassato × UserProfile.personalTaxRate.
+model PersonalInvoice {
+  id               String                @id @default(cuid())
+  organizationId   String                @default(dbgenerated("hub_current_organization_id()"))
+  organization     Organization          @relation(fields: [organizationId], references: [id])
+  userId           String
+  /// FK libera → PersonalClient (dello stesso userId, garantito dal service).
+  personalClientId String
+  /// Numero libero (suggerito automaticamente dall'ultimo), univoco per utente.
+  number           String
+  issueDate        DateTime
+  description      String
+  amount           Decimal               @db.Decimal(12, 2)
+  currency         String                @default("EUR")
+  status           PersonalInvoiceStatus @default(issued)
+  /// Data incasso: valorizzata quando status = paid, azzerata al ritorno a issued.
+  paidAt           DateTime?
+  /// Conto su cui è stata incassata (FK libera → MoneyAccount). Usato dal prossimo
+  /// step per generare il MoneyMovement d'incasso.
+  toAccountId      String?
+  /// % di tasse da accantonare su questa fattura, se diversa da quella generale
+  /// del profilo. Usato dal prossimo step.
+  taxPercent       Decimal?              @db.Decimal(5, 2)
+  notes            String?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  deletedAt        DateTime?
+
+  @@unique([organizationId, userId, number])
+  @@index([userId, deletedAt])
+  @@index([userId, issueDate])
+  @@index([userId, paidAt])
+}
+
+/// Versamento tasse personale (es. F24): scala il "da pagare" del conto tasse
+/// della pagina finanza personale. Privato come PersonalClient.
+model PersonalTaxPayment {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String
+  amount         Decimal      @db.Decimal(12, 2)
+  currency       String       @default("EUR")
+  paidAt         DateTime
+  note           String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  @@index([userId, paidAt])
+  @@index([userId, deletedAt])
+  @@index([organizationId])
+}
+
+/// Dati della persona (1:1 con User): nome, firma, preferenze. L'identità fiscale sta sulla membership.
+model UserProfile {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Anagrafica
+  firstName   String?
+  lastName    String?
+  displayName String?
+
+  // Firma caricata dal profilo (PNG/JPEG/WebP), apposta in fondo ai preventivi
+  // di cui l'utente è emittente. `signatureUrl` è l'indirizzo della route che
+  // la serve (con ?v= per la cache); i byte stanno sullo storage.
+  signatureUrl        String?
+  signatureStorageKey String?
+  signatureMimeType   String?
+
+  // Notifiche: ID utente Discord (snowflake numerico) per il tag nelle
+  // notifiche webhook, es. "123456789012345678" → <@123456789012345678>.
+  discordUserId String?
+
+  // Calendario: email personale Google Calendar, usata per invitare
+  // automaticamente l'utente come guest quando qualcuno lo seleziona come
+  // interessato e usa "Aggiungi a Google Calendar" su un evento. Vuota =
+  // non invitato automaticamente.
+  googleCalendarEmail String?
+
+  // Preferenze UI (feature 25 — theme selector). null = usa AppSettings.defaultTheme.
+  preferredTheme Theme?
+
+  /// Dashboard aperta da /dashboard: "data" (numeri e grafici) o "tasks"
+  /// (il proprio lavoro). Non nullable: il default applicativo è quello
+  /// storico, cioè la dashboard dati.
+  defaultDashboard DashboardView @default(data)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// Documento CRDT (Yjs) per l'editing collaborativo realtime. Store derivato:
+/// la proiezione HTML vive sulle colonne origine (Note.content, ecc.), qui c'è
+/// solo lo stato Yjs binario autoritativo durante l'editing. Vedi services/collab.
+model CollabDoc {
+  name        String   @id // docName, es. "note:abc123"
+  state       Bytes // Y.encodeStateAsUpdate(ydoc)
+  version     Int      @default(0)
+  updatedAt   DateTime @updatedAt
+  updatedBy   String?
+  contentHash String? // sha256 hex della colonna origine al momento dell'ultimo store (riconciliazione fallback, vedi hooks.ts)
+
+  /// Obbligatoria (C2): una riga senza azienda sopravviverebbe alla cancellazione dell'azienda.
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([updatedAt])
+  @@index([organizationId])
+}
+
+/// Registro append-only delle operazioni sensibili (vedi feature 13-audit-log).
+/// Niente updatedAt né deletedAt: immutabile.
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String?
+  action         String
+  entityType     String
+  entityId       String
+  before         Json?
+  after          Json?
+  /// Da dove è arrivata l'operazione: "ui" (sessione nel browser), "api"
+  /// (Bearer su /api/v1) o "mcp" (connettore Claude). Nullable: le righe
+  /// scritte prima di questo campo — e le azioni di sistema — non lo hanno.
+  /// Dice il CANALE, non la persona: con un token del service account l'utente
+  /// resta "Claude (connettore)".
+  channel        String?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime     @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@index([organizationId])
+}
+
+enum ModuleAccessLevel {
+  none
+  read
+  write
+  manage
+}
+
+/// Accesso di un utente a un modulo applicativo (autorizzazione granulare
+/// per modulo, vedi src/lib/access-control/). L'owner (Membership.role) bypassa
+/// sempre e non ha righe qui. Assenza di riga per un utente non-owner (es.
+/// nuovo modulo aggiunto dopo l'onboarding) → default risolto a runtime da
+/// DEFAULT_MODULE_ACCESS in src/lib/access-control/defaults.ts.
+model UserModuleAccess {
+  id             String            @id @default(cuid())
+  organizationId String            @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization      @relation(fields: [organizationId], references: [id])
+  membershipId   String
+  /// Chiave del modulo, vedi MODULE_KEYS in src/lib/access-control/modules.ts.
+  /// Stringa libera (no FK/enum DB): stessa convenzione già usata per
+  /// AuditLog.action e Comment.entityType, per poter aggiungere nuovi moduli
+  /// senza migration.
+  module         String
+  level          ModuleAccessLevel @default(none)
+  updatedById    String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  membership Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+
+  @@unique([membershipId, module])
+  @@index([module])
+  @@index([organizationId])
+}
+
+/// Tipo di notifica in-app (campanella).
+enum NotificationType {
+  mention
+  task_assigned
+  calendar_event_added
+  call_proposal_created
+  call_proposal_confirmed
+  call_proposal_declined
+  call_proposal_external_selected
+  task_comment
+  task_stale
+  file_share_submission_received
+  activity_reminder
+  export_ready
+  export_failed
+  import_done
+  subscription_warning
+  member_left
+}
+
+/// Notifica in-app per un utente. FK "libere" (userId/actorId) come Comment.
+/// Write-once + timbro di lettura (readAt): niente updatedAt/deletedAt,
+/// stessa filosofia di AuditLog; la ritenzione sarà un cleanup futuro.
+model Notification {
+  id             String           @id @default(cuid())
+  organizationId String           @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization     @relation(fields: [organizationId], references: [id])
+  /// Destinatario.
+  userId         String
+  type           NotificationType
+  /// Chi ha generato l'evento; null per mention collaborative non attribuibili.
+  actorId        String?
+  /// Titolo già formattato in italiano (es. "Marco ti ha menzionato in «Roadmap»").
+  title          String
+  /// Estratto opzionale (plain text, ~140 char).
+  snippet        String?
+  /// Percorso relativo interno (es. "/dashboard/task/HUB-12"), mai URL assoluto.
+  url            String
+  /// Entità sorgente ("task" | "note" | "project" | … ) — stringa libera come Comment.entityType.
+  entityType     String
+  entityId       String
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+  @@index([organizationId])
+}
+
+enum ExportJobStatus {
+  queued
+  running
+  ready
+  failed
+  expired
+}
+
+/// Esportazione dell'azienda (archivio format 1 per il desktop). Una sola
+/// attiva per azienda: l'indice unico parziale ExportJob_active_per_organization
+/// (solo nella migration, Prisma non sa esprimerlo) copre queued e running.
+/// `exclusions` riporta solo i conteggi per tabella delle righe private escluse,
+/// mai i contenuti.
+model ExportJob {
+  id             String          @id @default(cuid())
+  organizationId String          @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization    @relation(fields: [organizationId], references: [id])
+  /// Chi l'ha chiesta (FK libera come Notification.userId).
+  requestedById  String
+  status         ExportJobStatus @default(queued)
+  /// Fase in corso, in chiaro per l'utente.
+  phase          String?
+  /// Chiave dell'archivio nello storage; null finche' non e' pronto.
+  archiveKey     String?
+  archiveSize    BigInt?
+  tableCounts    Json?
+  fileCount      Int?
+  warnings       Json            @default("[]")
+  exclusions     Json            @default("{}")
+  error          String?
+  expiresAt      DateTime?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime        @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([status, expiresAt])
+}
+
+enum ImportJobStatus {
+  uploading
+  queued
+  running
+  done
+  failed
+  aborted
+  expired
+}
+
+/// Importazione dell'archivio del desktop in un'azienda nuova (C3). Una sola
+/// attiva per azienda: l'indice unico parziale ImportJob_active_per_organization
+/// (solo nella migration) copre uploading, queued e running.
+model ImportJob {
+  id              String          @id @default(cuid())
+  organizationId  String          @default(dbgenerated("hub_current_organization_id()"))
+  organization    Organization    @relation(fields: [organizationId], references: [id])
+  /// Chi l'ha chiesta (FK libera come ExportJob.requestedById).
+  requestedById   String
+  status          ImportJobStatus @default(uploading)
+  /// Fase in chiaro per l'utente: controllo, ripristino, schema, verifica, file, copia, chiusura.
+  phase           String?
+  /// org/<id>/imports/<jobId>.zip
+  archiveKey      String?
+  /// Byte dichiarati dal client, riconfermati a fine upload.
+  archiveSize     BigInt?
+  /// Identificativo del multiparte.
+  uploadId        String?
+  /// Byte per parte.
+  partSize        Int?
+  /// local-offline o team, dal manifest.
+  sourceEdition   String?
+  /// lastMigration del manifest.
+  sourceMigration String?
+  tableCounts     Json?
+  fileCount       Int?
+  /// Somma di fileSize di Attachment e QuotePdf, per il controllo di fascia.
+  storageBytes    BigInt?
+  warnings        Json            @default("[]")
+  /// Scritto nella stessa transazione della copia: da qui in poi i file importati non si toccano piu.
+  committedAt     DateTime?
+  /// Chiavi che questo job carica, scritte PRIMA dell'upload: la pulizia toglie solo queste.
+  uploadedKeys    Json            @default("[]")
+  /// La rimozione dei file e' fallita: il cron riprova e azzera il flag.
+  cleanupPending  Boolean         @default(false)
+  /// Codice leggibile per la scheda, mai dettagli interni.
+  error           String?
+  startedAt       DateTime?
+  /// Quando il job e' passato a queued (la coda scaduta si misura da qui, non da createdAt).
+  queuedAt        DateTime?
+  /// Ultimo segno di vita del job running: ogni scrittura del job lo aggiorna.
+  heartbeatAt     DateTime?
+  finishedAt      DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime        @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([status, expiresAt])
+}
+
+enum SubscriptionStatus {
+  trial
+  active
+  suspended
+  deleting
+}
+
+enum SubscriptionSource {
+  manual
+  provider
+}
+
+/// Fascia (fase B3). Tabella di piattaforma, senza organizationId: la legge e la
+/// scrive solo platformDb; hub_app ha il solo SELECT (scripts/db/provision-roles.mjs).
+/// I valori seminati dalla migration sono PROVVISORI (provisional = true).
+model Plan {
+  id                String         @id @default(cuid())
+  /// "start", "team", "business": chiavi provvisorie.
+  key               String         @unique
+  name              String
+  sortOrder         Int            @default(0)
+  /// Byte di spazio. NULL = nessun limite.
+  storageLimitBytes BigInt?
+  /// Utenti attivi (esclusi gli account macchina). NULL = nessun limite.
+  userLimit         Int?
+  /// Moduli inclusi (ModuleKey). Vale solo se allModules e' false.
+  modules           String[]
+  allModules        Boolean        @default(true)
+  /// Prezzo in centesimi al mese: NULL finche' non deciso.
+  priceCents        Int?
+  /// true finche' i valori sono quelli di prova del seed.
+  provisional       Boolean        @default(true)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  subscriptions     Subscription[]
+}
+
+/// Abbonamento dell'azienda (fase B3): fascia, stato, date e override. Ha
+/// organizationId e la policy RLS (si legge solo la propria), ma si scrive solo
+/// da platformDb: hub_app non ha INSERT/UPDATE/DELETE.
+model Subscription {
+  id                        String             @id @default(cuid())
+  organizationId            String             @unique
+  organization              Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  planId                    String
+  plan                      Plan               @relation(fields: [planId], references: [id], onDelete: Restrict)
+  /// "locked" non e' in colonna: si calcola dalle date.
+  status                    SubscriptionStatus @default(trial)
+  source                    SubscriptionSource @default(manual)
+  externalId                String?
+  trialEndsAt               DateTime?
+  currentPeriodEndsAt       DateTime?
+  /// NULL = vale la fascia; -1 = nessun limite.
+  storageLimitBytesOverride BigInt?
+  userLimitOverride         Int?
+  note                      String?
+  /// [] = vale la fascia; ["*"] = tutti i moduli; altrimenti l'elenco dei moduli.
+  modulesOverride           String[]           @default([])
+  /// Interruttore dell'accesso del supporto, deciso dalla piattaforma: spento (predefinito) = nessuna scheda nelle Impostazioni, nessun consenso, nessun ingresso. L'owner non lo scrive mai (hub_app ha il solo SELECT).
+  supportAccessEnabled      Boolean            @default(false)
+  /// Ultima soglia di avviso di fine prova gia' inviata (7, 3 o 1 giorni); NULL = nessuna. Si azzera quando la scadenza cambia.
+  lastWarningDays           Int?
+  /// Ultima soglia di avviso di cancellazione accodata (7, 3 o 1) e quando (C2); distinta da lastWarningDays. Si azzera se cambia la data o l'azienda esce da deleting/locked.
+  lastDeletionWarningDays   Int?
+  deletionWarnedAt          DateTime?
+  createdAt                 DateTime           @default(now())
+  updatedAt                 DateTime           @updatedAt
+
+  @@index([planId])
+}
+
+/// Impostazioni di piattaforma (fase B3): una sola riga, id = "platform".
+model PlatformSettings {
+  id               String   @id
+  trialDays        Int      @default(14)
+  lockedDeleteDays Int      @default(60)
+  /// Fascia delle nuove aziende in prova (B5). Niente FK: la chiave e' modificabile, il servizio verifica che esista.
+  defaultPlanKey   String   @default("team")
+  /// Registrazione aperta (C1): interruttore spento di default.
+  registrationOpen       Boolean @default(false)
+  /// Tetto di aziende nuove al giorno da registrazione.
+  registrationDailyCap   Int     @default(20)
+  /// Testi legali da accettare in registrazione: link e versione.
+  termsUrl               String?
+  termsVersion           String?
+  privacyUrl             String?
+  privacyVersion         String?
+  /// Cancellazione (C2): giorni di attesa dalla richiesta (minimo 7), interruttore del cron (spento), cancellazione automatica delle aziende bloccate.
+  deletionGraceDays      Int     @default(30)
+  deletionRunEnabled     Boolean @default(false)
+  /// Importatore cloud (C3): spento di default, lo accende l'amministratore di piattaforma.
+  importEnabled          Boolean @default(false)
+  /// Si scrive quando deletionRunEnabled passa da falso a vero: una richiesta scaduta parte solo con un avviso finale successivo.
+  deletionRunEnabledSince DateTime?
+  autoDeleteLocked       Boolean @default(false)
+  /// Si scrive quando autoDeleteLocked passa da falso a vero.
+  autoDeleteLockedSince  DateTime?
+  /// Conservazione delle prove di accettazione dei testi legali (C2), in mesi.
+  legalAcceptanceRetentionMonths Int @default(120)
+  updatedAt        DateTime @updatedAt
+}
+
+/// Registrazione in attesa di conferma (C1). Di sola piattaforma: hub_app non la vede.
+/// Una riga per indirizzo; una nuova richiesta per lo stesso indirizzo la sostituisce.
+/// Nessuna password: si sceglie dopo la conferma. Si cancella alla conferma o 7 giorni dopo la scadenza.
+/// Il CHECK di minuscolo su email (PendingRegistration_email_lowercase_check) sta solo nella migration.
+model PendingRegistration {
+  id               String        @id @default(cuid())
+  /// Email normalizzata (trim e minuscolo, CHECK come User.email).
+  email            String        @unique
+  name             String
+  organizationName String
+  invoicingMode    InvoicingMode
+  /// sha256 esadecimale del token. Il token in chiaro non si salva mai.
+  tokenHash        String        @unique
+  expiresAt        DateTime
+  /// Versioni dei testi accettate nel modulo (copiate in LegalAcceptance alla conferma).
+  termsVersion     String
+  privacyVersion   String
+  acceptedAt       DateTime
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([expiresAt])
+}
+
+/// Accettazione di un testo legale da parte di un utente (C1). Di sola piattaforma, senza IP.
+model LegalAcceptance {
+  id         String   @id @default(cuid())
+  /// Id utente senza FK (C2): la prova sopravvive all'utente.
+  userId     String
+  /// "terms" o "privacy".
+  document   String
+  version    String
+  acceptedAt DateTime
+  /// "registration" ("google_registration" e' un valore storico, non piu' scritto); altre fonti in futuro (nuova versione dei testi).
+  source     String
+  /// HMAC dell'email da EMAIL_ENCRYPTION_KEY (etichetta legal-proof-v1), per ritrovare la prova dopo la cancellazione dell'account.
+  emailHmac  String?
+  /// Versione della chiave dell'HMAC: una rotazione rende inconfrontabili le prove vecchie.
+  emailHmacKeyVersion Int @default(1)
+  /// Quando la prova e' stata staccata dall'utente.
+  detachedAt DateTime?
+  /// Fino a quando si conserva (legalAcceptanceRetentionMonths).
+  retainUntil DateTime?
+
+  @@index([userId])
+  @@index([retainUntil])
+}
+
+/// Cancellazione di un'azienda (C2). Di sola piattaforma. Senza FK verso Organization: la riga resta
+/// dopo la cancellazione come registro (24 mesi). Una per azienda; una nuova richiesta dopo un annullo la riscrive.
+model OrganizationDeletion {
+  id                String             @id @default(cuid())
+  organizationId    String             @unique
+  /// "owner", "platform", "locked_expiry" o "restore" (riapplicata dopo un ripristino).
+  origin            String
+  /// Opaco, senza FK e senza nome: chi ha chiesto (utente o amministratore).
+  requestedById     String?
+  requestedAt       DateTime
+  /// Quando il cron puo' iniziare. Fissata alla richiesta: cambiare i giorni in impostazioni non la sposta.
+  scheduledFor      DateTime
+  /// Stato salvato dell'abbonamento prima di entrare in `deleting` (trial, active, suspended): serve ad annullare.
+  previousStatus    SubscriptionStatus
+  /// "scheduled", "running", "done" o "cancelled".
+  state             String
+  /// "files", "rows", "verify" o "final" quando state = running.
+  phase             String?
+  /// Punto di non ritorno: dopo, non si annulla.
+  startedAt         DateTime?
+  /// Contratto di ripresa: chi lavora scrive adesso + 10 minuti; un altro giro lavora solo se e' scaduto.
+  leaseUntil        DateTime?
+  attempts          Int                @default(0)
+  lastError         String?
+  /// Righe e file tolti finora, per tabella, e gli id dei job di esportazione dell'azienda raccolti alla Partenza:
+  /// { rows: { Task: 120 }, files: 340, exportJobIds: ["..."] }. Nessun nome, nessuna email.
+  progress          Json               @default("{}")
+  cancelledAt       DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@index([state, scheduledFor])
+}
+
+/// Link di cancellazione per chi ha un account senza azienda (C2, strada 4). Di sola piattaforma, solo hash.
+/// Non serve alla conferma dei gesti dell'owner o del membro (quella e' password e TOTP).
+model AccountErasureToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// Coda delle operazioni sullo storage da fare dopo un commit (C2): cancellare una chiave (la firma di chi esce)
+/// o scrivere un evento del registro delle cancellazioni. Si inserisce nella stessa transazione con ON CONFLICT (key) DO NOTHING, il cron riprova.
+model PendingStorageOp {
+  id        String   @id @default(cuid())
+  /// "delete" o "put".
+  op        String
+  key       String   @unique
+  /// Solo per "put": il JSON dell'evento (id opachi e date).
+  body      Json?
+  attempts  Int      @default(0)
+  lastError String?
+  createdAt DateTime @default(now())
+}
+
+/// Persone da cancellare perche' lo dice il registro dopo un ripristino (C2, task 17). Di sola piattaforma.
+model PendingUserErasure {
+  id             String   @id @default(cuid())
+  userId         String
+  /// "tombstone" o "hard".
+  mode           String
+  /// Solo per "tombstone": l'azienda che la persona aveva lasciato (id opaco, dall'evento del registro). Dopo un ripristino la membership
+  /// c'e' di nuovo: serve la stessa procedura di leaveOrganization, non solo la riga User.
+  organizationId String?
+  attempts       Int      @default(0)
+  lastError      String?
+  createdAt      DateTime @default(now())
+
+  /// Una riga per uscita. Nel SQL della migration 20261021100000 l indice e NULLS NOT DISTINCT (Prisma non lo esprime): non rigenerarlo con migrate dev.
+  @@unique([userId, mode, organizationId])
+}
+
+enum InvitationStatus {
+  pending
+  accepted
+  revoked
+}
+
+/// Invito a entrare in un'azienda (B4). "Scaduto" si calcola da expiresAt, non
+/// è in colonna. Un solo invito pending per (azienda, email): indice unico parziale
+/// Invitation_pending_per_email, solo nella migration (Prisma non sa esprimerlo).
+model Invitation {
+  id               String           @id @default(cuid())
+  organizationId   String           @default(dbgenerated("hub_current_organization_id()"))
+  organization     Organization     @relation(fields: [organizationId], references: [id])
+  /// Email normalizzata: trim e minuscolo.
+  email            String
+  name             String
+  role             Role             @default(member)
+  /// [{ module: "quotes", level: "write" }, ...]: stessi valori di UserModuleAccess.
+  moduleAccess     Json             @default("[]")
+  /// sha256 esadecimale del token. Il token in chiaro non si salva mai.
+  tokenHash        String           @unique
+  status           InvitationStatus @default(pending)
+  expiresAt        DateTime
+  /// FK libera a User (come altre colonne "chi ha fatto").
+  invitedById      String
+  /// Ultimo invio: serve a mostrare "email non inviata" e a non rimandare a raffica.
+  emailSentAt      DateTime?
+  /// Messaggio breve dell'ultimo errore di consegna. Mai password, mai corpo del messaggio.
+  emailError       String?
+  acceptedAt       DateTime?
+  acceptedUserId   String?
+  /// Invito emesso dalla piattaforma (B5), per esempio all'owner di una nuova azienda.
+  issuedByPlatform Boolean          @default(false)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([organizationId, status])
+  @@index([email])
+}
+
+/// Token di recupero password (B4). Globale, senza organizationId e senza RLS:
+/// lo legge e lo scrive solo hub_platform (platformDb); hub_app non ha privilegi.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// sha256 esadecimale del token. Il token in chiaro non si salva mai.
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// Amministratori della piattaforma (B5). Tabella di sola piattaforma: hub_app non la legge ne' la scrive.
+/// Una riga = l'utente e' amministratore. Si assegna solo da SQL o dallo script (scripts/platform-admin.mjs).
+model PlatformAdmin {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grantedAt DateTime @default(now())
+  /// Chi l'ha assegnato: "script" o l'email di chi ha eseguito lo script.
+  grantedBy String
+}
+
+/// Secondo fattore di un amministratore (B5), di sola piattaforma. Una riga per utente.
+model UserTotp {
+  userId          String             @id
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Segreto base32 cifrato AES-256-GCM (chiave derivata da EMAIL_ENCRYPTION_KEY, etichetta totp-v1). Mai in chiaro.
+  secretEncrypted String
+  /// NULL finche' l'utente non ha confermato il primo codice: una riga non confermata non protegge niente.
+  confirmedAt     DateTime?
+  /// Ultimo passo da 30 secondi accettato (contro il riuso di un codice).
+  lastUsedStep    BigInt             @default(0)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  recoveryCodes   TotpRecoveryCode[]
+}
+
+model TotpRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  totp      UserTotp  @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  /// HMAC-SHA256 del codice normalizzato, con chiave derivata (etichetta totp-recovery-v1). Mai il codice.
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// Registro di piattaforma (B5), append-only per privilegi: hub_app non lo vede; hub_platform ha solo
+/// SELECT e INSERT. Nessun trigger: solo il proprietario del database puo' correggere una riga.
+model PlatformAuditLog {
+  id             String   @id @default(cuid())
+  createdAt      DateTime @default(now())
+  /// Chi (utente amministratore). Senza FK: la riga deve sopravvivere alla cancellazione dell'utente.
+  actorUserId    String?
+  actorEmail     String?
+  /// "organization.created", "subscription.plan_changed", "totp.reset", "support.session_started"...
+  action         String
+  /// Azienda toccata, se c'e'.
+  organizationId String?
+  entityType     String
+  entityId       String
+  /// Motivo scritto da chi agisce (obbligatorio per sospensione, azzeramento, proroga).
+  reason         String?
+  before         Json?
+  after          Json?
+  ipAddress      String?
+  userAgent      String?
+
+  @@index([organizationId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([action])
+}
+
+/// Consenso del cliente all'accesso del supporto (B5b). Lo crea un owner con hub_app; lo legge anche la piattaforma.
+model SupportAccessGrant {
+  id             String       @id @default(cuid())
+  organizationId String       @default(dbgenerated("hub_current_organization_id()"))
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  grantedById    String
+  grantedAt      DateTime     @default(now())
+  /// grantedAt + 72 ore, fissato dal codice (non una impostazione: e' una promessa fatta al cliente).
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  revokedById    String?
+  /// Ultimo ingresso di un amministratore (informativo).
+  lastEntryAt    DateTime?
+
+  /// Un solo consenso vivo per azienda: indice unico parziale `SupportAccessGrant_live_per_org`
+  /// su (organizationId) WHERE revokedAt IS NULL, solo nel SQL della migration
+  /// 20261015100000_support_grant_live_unique (Prisma non sa esprimerlo; vedi docs/DATABASE.md).
+  @@index([organizationId, expiresAt])
+}

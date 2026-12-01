@@ -1,0 +1,7 @@
+{
+  "name": "@hub/pdf",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sidecar Chromium per la generazione PDF (HTML autocontenuto → A4). Nessuna dipendenza propria: riusa node_modules della root del monorepo (playwright-core).",
+  "main": "index.ts"
+}

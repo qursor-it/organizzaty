@@ -1,0 +1,67 @@
+# claude code
+.claude/
+
+# dependencies
+node_modules
+
+# next
+.next
+.next-e2e-nosmtp
+.next-e2e-registrazione
+out
+
+# typescript
+*.tsbuildinfo
+
+# production
+dist
+
+# env
+.env
+.env.*
+!.env.example
+!.env.selfhost.example
+
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# testing
+coverage
+playwright-report
+test-results
+# sessione salvata dal setup E2E (contiene il cookie di accesso)
+e2e/.auth
+e2e/.export
+
+# database/local files
+*.sqlite
+*.db
+
+# uploads/local runtime
+uploads
+tmp
+
+# excalidraw fonts + css (copied at postinstall, not committed)
+public/fonts
+public/excalidraw.css
+
+# system/editor
+.DS_Store
+.idea
+.vscode
+
+/src/generated/prisma
+
+# python (agents/)
+__pycache__/
+*.pyc
+.venv/
+agents/logs/
+
+brag-output*
+
+# video lasciato nella radice della checkout, non del progetto
+/desktop.mp4

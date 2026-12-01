@@ -1,0 +1,7 @@
+{
+  "name": "@hub/collab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sidecar Hocuspocus per l'editing collaborativo realtime (Fase 1). Nessuna dipendenza propria: riusa node_modules della root del monorepo.",
+  "main": "index.ts"
+}

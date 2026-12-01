@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "Task" ADD COLUMN "plannerOrder" INTEGER NOT NULL DEFAULT 0;

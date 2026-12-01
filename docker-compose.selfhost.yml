@@ -1,0 +1,223 @@
+# Installazione propria di Organizzaty: un solo comando, nessun servizio esterno.
+#   cp .env.selfhost.example .env && (compila i segreti) && docker compose -f docker-compose.selfhost.yml up -d
+# I file caricati stanno su disco (volume organizzaty_files), senza S3.
+# Nessuna ORGANIZZATY_HOSTED: l'app gira in modalita' self-hosted.
+name: organizzaty
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: organizzaty
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?imposta POSTGRES_PASSWORD}
+      POSTGRES_DB: organizzaty
+    volumes:
+      - organizzaty_pgdata:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U organizzaty -d organizzaty"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://organizzaty:${POSTGRES_PASSWORD:?imposta POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      HUB_APP_ROLE: hub_app
+      HUB_PLATFORM_ROLE: hub_platform
+      HUB_EXPORT_ROLE: hub_export
+      HUB_APP_PASSWORD: ${POSTGRES_PASSWORD}
+      HUB_PLATFORM_PASSWORD: ${POSTGRES_PASSWORD}
+      HUB_EXPORT_PASSWORD: ${POSTGRES_PASSWORD}
+    # Prima le migration, poi i ruoli: se il provisioning fallisce il servizio
+    # esce con errore e `app`/`collab` non partono.
+    command: ["sh", "-c", "pnpm prisma migrate deploy && node scripts/db/provision-roles.mjs"]
+    networks:
+      - internal
+    restart: "no"
+
+  collab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: collab
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://organizzaty:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      DATABASE_URL_APP: postgresql://hub_app:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      DATABASE_URL_PLATFORM: postgresql://hub_platform:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      AUTH_SECRET: ${AUTH_SECRET:?imposta AUTH_SECRET}
+      COLLAB_PORT: "4366"
+    ports:
+      - "127.0.0.1:4366:4366"
+    networks:
+      - internal
+
+  pdf:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: pdf
+    restart: unless-stopped
+    # Nessun `env_file`: il container esegue Chromium su HTML degli utenti e
+    # deve avere in ambiente solo cio' che gli serve.
+    environment:
+      PDF_INTERNAL_SECRET: ${PDF_INTERNAL_SECRET:?imposta PDF_INTERNAL_SECRET}
+      PDF_PORT: "4367"
+      PDF_CHROMIUM_PATH: /usr/bin/chromium
+      PDF_MAX_CONCURRENCY: "2"
+      PDF_MAX_QUEUE: "10"
+      PDF_TIMEOUT_MS: "30000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4367/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    # /dev/shm di default (64MB) non basta a Chromium.
+    shm_size: "512mb"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+      - /home/pdf:size=64m,uid=1001,gid=1001
+    expose:
+      - "4367"
+    # Solo `pdf_internal` (internal: true): nessuna rotta verso Internet o il database.
+    networks:
+      - pdf_internal
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+      args:
+        # Un valore vuoto usa /collab sulla stessa origine dietro un reverse proxy.
+        NEXT_PUBLIC_COLLAB_WS_URL: ${NEXT_PUBLIC_COLLAB_WS_URL-ws://localhost:4366}
+        COLLAB_WS_ORIGIN: ${COLLAB_WS_ORIGIN-ws://localhost:4366}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      DATABASE_URL: postgresql://organizzaty:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      DATABASE_URL_APP: postgresql://hub_app:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      DATABASE_URL_PLATFORM: postgresql://hub_platform:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      DATABASE_URL_EXPORT: postgresql://hub_export:${POSTGRES_PASSWORD}@postgres:5432/organizzaty?schema=public
+      AUTH_SECRET: ${AUTH_SECRET}
+      NEXTAUTH_SECRET: ${AUTH_SECRET}
+      # Codice che serve per il primo avvio (/configura): senza, il primo che arriva diventa amministratore.
+      HUB_SETUP_TOKEN: ${HUB_SETUP_TOKEN:?imposta HUB_SETUP_TOKEN (openssl rand -hex 16)}
+      NEXTAUTH_URL: ${APP_URL:?imposta APP_URL}
+      APP_URL: ${APP_URL}
+      SESSION_COOKIE_NAME: hub_session
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Rome}
+      DEFAULT_CURRENCY: ${DEFAULT_CURRENCY:-EUR}
+      EMAIL_ENCRYPTION_KEY: ${EMAIL_ENCRYPTION_KEY:?imposta EMAIL_ENCRYPTION_KEY}
+      # File su disco nel volume, senza S3.
+      HUB_FILES_DIR: /data/files
+      COLLAB_INTERNAL_URL: http://collab:4366
+      PDF_INTERNAL_URL: http://pdf:4367
+      PDF_INTERNAL_SECRET: ${PDF_INTERNAL_SECRET}
+      # Email di sistema: senza host il mailer scrive solo il log.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
+      # Segreto della rotta cron interna; se vuoto l'app aspetta sha256("cron:" + AUTH_SECRET).
+      CRON_SECRET: ${CRON_SECRET:-}
+      # Facoltative: vuote, valgono i default dell app.
+      HUB_INTERNAL_EMAIL_DOMAINS: ${HUB_INTERNAL_EMAIL_DOMAINS:-}
+      HUB_CONTACT_EMAIL: ${HUB_CONTACT_EMAIL:-}
+      HUB_SERVICE_ACCOUNT_EMAIL: ${HUB_SERVICE_ACCOUNT_EMAIL:-}
+    volumes:
+      - organizzaty_files:/data/files
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - internal
+      - pdf_internal
+
+  # Giro periodico interno: ogni 15 minuti chiama POST /api/internal/cron/tick sulla rete del compose,
+  # con l'header x-cron-secret. Scade gli export e le importazioni e sincronizza le caselle email.
+  # Il log riporta l'esito della chiamata, mai il segreto. Per spegnerlo: `docker compose stop cron`.
+  cron:
+    image: alpine:3.20
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      # Senza CRON_SECRET dedicato il giro calcola sha256("cron:" + AUTH_SECRET) e manda solo quello.
+      AUTH_SECRET: ${AUTH_SECRET}
+      CRON_SECRET: ${CRON_SECRET:-}
+      CRON_TICK_URL: http://app:3000/api/internal/cron/tick
+      CRON_INTERVAL_SECONDS: ${CRON_INTERVAL_SECONDS:-900}
+    command:
+      - sh
+      - -c
+      - |
+        secret="$${CRON_SECRET:-}"
+        if [ -z "$$secret" ]; then
+          secret=$$(printf 'cron:%s' "$$AUTH_SECRET" | sha256sum | cut -d' ' -f1)
+        fi
+        echo "[cron] primo giro tra $${CRON_INTERVAL_SECONDS}s, poi ogni $${CRON_INTERVAL_SECONDS}s"
+        while true; do
+          sleep "$${CRON_INTERVAL_SECONDS}"
+          if out=$$(wget -q -T 300 -O - --header "x-cron-secret: $$secret" --post-data "" "$${CRON_TICK_URL}" 2>&1); then
+            echo "[cron] ok $$(printf '%.1500s' "$$out")"
+          else
+            echo "[cron] errore $$(printf '%.300s' "$$out")" >&2
+          fi
+        done
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+  # Rete senza gateway: la condividono solo `app` e `pdf`.
+  pdf_internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  organizzaty_pgdata:
+    name: organizzaty_pgdata
+  organizzaty_files:
+    name: organizzaty_files

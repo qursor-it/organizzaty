@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    // Nessun "dom" qui (a differenza di services/collab): il sidecar PDF non
+    // importa nulla da src/ — è un processo Node puro che parla solo http +
+    // playwright-core, quindi bastano le librerie standard di Node.
+    "lib": ["ES2022"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": "../../"
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules"]
+}

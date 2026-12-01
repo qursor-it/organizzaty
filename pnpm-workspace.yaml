@@ -1,0 +1,44 @@
+# pnpm 11+ legge le impostazioni da qui (non più dal campo "pnpm" in package.json).
+
+# Disattiva il controllo "verify-deps-before-run" che pnpm 11 esegue prima di
+# ogni `pnpm <script>`/`pnpm prisma …`: negli stage Docker node_modules è
+# installato con --ignore-scripts e copiato tra stage senza store, così il check
+# lo ritiene stantio e tenta di purgarlo abortendo senza TTY
+# (ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY). Le dipendenze sono già garantite
+# da `pnpm install --frozen-lockfile` nello stage deps: il check è superfluo qui.
+verifyDepsBeforeRun: false
+
+overrides:
+  # Stack AI SDK: le release correnti (ai@7.0.76+, react@4.0.79+, e i transitivi
+  # gateway/mcp) sono troppo recenti per la policy minimumReleaseAge; fissiamo
+  # le ultime versioni con almeno 48 ore di età (pubblicate il 19/08). Da
+  # rialzare a piacere quando le nuove avranno superato la quarantena.
+  ai: 7.0.70
+  "@ai-sdk/react": 4.0.73
+  "@ai-sdk/gateway": 4.0.56
+  "@ai-sdk/mcp": 2.0.34
+  # es-toolkit@1.49.0 (dipendenza transitiva di recharts) è troppo recente per
+  # la policy minimumReleaseAge: lo fissiamo a 1.48.1 (range ^1.39.3 di recharts).
+  es-toolkit: 1.48.1
+  # @tiptap/y-tiptap@3.0.7 e ws@8.21.1 (dipendenze del collaborativo Yjs/Hocuspocus)
+  # sono pubblicati troppo di recente per la policy minimumReleaseAge: fissiamo le
+  # versioni precedenti conformi (patch/minor compatibili col resto dello stack).
+  "@tiptap/y-tiptap": 3.0.6
+  ws: 8.21.0
+  # dompurify@3.4.12 (dipendenza transitiva di isomorphic-dompurify, Fase 5
+  # hardening sanitizzazione) è pubblicato troppo di recente per la policy
+  # minimumReleaseAge: fissiamo 3.4.11, comunque nel range ^3.4.11 richiesto.
+  dompurify: 3.4.11
+  # Tutto lo stack TipTap deve risolvere UNA sola @tiptap/pm (quindi una sola
+  # prosemirror-model/view e una sola @tiptap/core): con due copie i controlli
+  # `instanceof` di ProseMirror falliscono e l'editor si rompe in silenzio
+  # (Invio non va a capo, la suggestion @mention non parte). Da rialzare solo
+  # insieme a TUTTI i pacchetti @tiptap/* in package.json.
+  "@tiptap/pm": 3.27.1
+
+allowBuilds:
+  '@prisma/engines': true
+  esbuild: true
+  prisma: true
+  sharp: true
+  unrs-resolver: true
