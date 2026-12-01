@@ -1,0 +1,53 @@
+name: Segnalazione di bug
+description: Qualcosa non funziona come dovrebbe.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Grazie per la segnalazione. Per le vulnerabilità di sicurezza **non usare questo modulo**: segui [SECURITY.md](https://github.com/qursor-it/organizzaty/blob/main/SECURITY.md).
+  - type: textarea
+    id: cosa
+    attributes:
+      label: Cosa succede
+      description: Descrivi il problema e cosa ti aspettavi invece.
+    validations:
+      required: true
+  - type: textarea
+    id: passi
+    attributes:
+      label: Passi per riprodurlo
+      placeholder: |
+        1. Vai su ...
+        2. Premi ...
+        3. Vedi l'errore ...
+    validations:
+      required: true
+  - type: input
+    id: versione
+    attributes:
+      label: Versione o commit
+      placeholder: es. 0.1.0 oppure 35665ee
+    validations:
+      required: true
+  - type: dropdown
+    id: installazione
+    attributes:
+      label: Installazione
+      options:
+        - Self-hosted con Docker Compose
+        - Sviluppo locale (pnpm dev)
+        - Altro
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser e sistema operativo
+      placeholder: es. Firefox 140 su Windows 11
+  - type: textarea
+    id: log
+    attributes:
+      label: Log ed errori
+      description: Incolla i log rilevanti, per esempio `docker compose -f docker-compose.selfhost.yml logs app`. Togli segreti e dati personali.
+      render: text

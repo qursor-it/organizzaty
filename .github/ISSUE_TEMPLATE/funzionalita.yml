@@ -1,0 +1,21 @@
+name: Proposta di funzionalità
+description: Un'idea per migliorare Organizzaty.
+labels: [proposta]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Il problema
+      description: Cosa ti manca o cosa ti rallenta oggi? Racconta la situazione concreta.
+    validations:
+      required: true
+  - type: textarea
+    id: soluzione
+    attributes:
+      label: La soluzione che immagini
+      description: Come vorresti che funzionasse.
+  - type: textarea
+    id: alternative
+    attributes:
+      label: Alternative considerate
+      description: Come lo risolvi oggi, o altre strade che hai valutato.

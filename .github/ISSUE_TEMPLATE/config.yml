@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vulnerabilità di sicurezza
+    url: https://github.com/qursor-it/organizzaty/security/advisories/new
+    about: Segnala le vulnerabilità in privato, mai in una issue pubblica.
+  - name: Guida al self-hosting
+    url: https://github.com/qursor-it/organizzaty/blob/main/docs/SELF_HOSTING.md
+    about: Installazione, HTTPS, aggiornamenti e backup.
