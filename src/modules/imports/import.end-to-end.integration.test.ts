@@ -34,8 +34,7 @@ const imported = async () =>
 const user = async (id: string) => (await owner.query(`SELECT id, name, email, "isActive" FROM "User" WHERE id = $1`, [id])).rows[0];
 
 let good: Awaited<ReturnType<typeof buildDesktopArchive>>;
-let settingsExisted = true; // prudente: se il beforeAll cade prima di leggere la riga, afterAll non la cancella
-let previousEnabled = false;
+let previousEnabled: boolean | null | undefined;
 const bUser = `ze2e-bm-${h.suffix}`;
 
 async function build(opts: Parameters<typeof buildDesktopArchive>[0] = {}) {
@@ -56,15 +55,14 @@ beforeAll(async () => {
   await h.setup();
   good = await build();
   const row = await owner.query(`SELECT "importEnabled" FROM "PlatformSettings" WHERE id = 'platform'`);
-  settingsExisted = row.rowCount === 1;
-  if (settingsExisted) previousEnabled = row.rows[0].importEnabled;
-  else await owner.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
+  previousEnabled = row.rows[0]?.importEnabled ?? null;
+  if (previousEnabled === null) await owner.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
   await owner.query(`UPDATE "PlatformSettings" SET "importEnabled" = true WHERE id = 'platform'`);
 }, 300_000);
 
 afterAll(async () => {
-  if (settingsExisted) await owner.query(`UPDATE "PlatformSettings" SET "importEnabled" = $1 WHERE id = 'platform'`, [previousEnabled]);
-  else await owner.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
+  if (typeof previousEnabled === "boolean") await owner.query(`UPDATE "PlatformSettings" SET "importEnabled" = $1 WHERE id = 'platform'`, [previousEnabled]);
+  else if (previousEnabled === null) await owner.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
   await owner.query(`DELETE FROM "User" WHERE id = $1`, [bUser]).catch(() => undefined);
   await h.teardown();
 }, 120_000);

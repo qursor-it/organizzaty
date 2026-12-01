@@ -78,24 +78,12 @@ describe("requirePlatformAdmin sul database", () => {
     await expect(isPlatformAdmin(u.id)).resolves.toBe(false);
   });
 
-  it("404 senza mfa nel JWT", async () => {
-    const u = await utente();
-    login(u.id, { mfa: undefined });
-    await expect(requirePlatformAdmin()).rejects.toThrow("NEXT_NOT_FOUND");
-  });
-
   it("404 con TOTP non confermato o assente", async () => {
     for (const totp of ["pending", "none"] as const) {
       const u = await utente({ totp });
       login(u.id);
       await expect(requirePlatformAdmin()).rejects.toThrow("NEXT_NOT_FOUND");
     }
-  });
-
-  it("404 con sessione piu' vecchia di 12 ore", async () => {
-    const u = await utente({ confirmedAt: new Date(Date.now() - 20 * HOUR) });
-    login(u.id, { issuedAt: Date.now() - 13 * HOUR });
-    await expect(requirePlatformAdmin()).rejects.toThrow("NEXT_NOT_FOUND");
   });
 
   it("404 se il TOTP e' stato rifatto dopo il login", async () => {

@@ -7,7 +7,7 @@ import { createUnlimitedActiveSubscription } from "@/modules/subscriptions/subsc
  * limiti): senza, `getEntitlements` fallisce chiuso e, dal momento che la guardia legge lo
  * stato a ogni scrittura, nessun test potrebbe scrivere. Si chiude con le funzioni di
  * cancellazione qui sotto: `Subscription` ha la FK Restrict verso `Organization`, quindi
- * l'abbonamento va tolto per primo. I test che provano proprio piani e stati creano la
+ * le righe collegate vanno tolte per prime. I test che provano proprio piani e stati creano la
  * `Subscription` da se' (con `platformDb.organization.create`).
  */
 
@@ -24,7 +24,7 @@ export async function enableSupportAccess(...organizationIds: string[]) {
 
 type OrganizationIdFilter = { id: string | { in: string[] } };
 
-function subscriptionFilter(where: OrganizationIdFilter): Prisma.SubscriptionWhereInput {
+function organizationIdFilter(where: OrganizationIdFilter) {
   const { id } = where;
   return { organizationId: typeof id === "string" ? id : { in: id.in } };
 }
@@ -32,19 +32,21 @@ function subscriptionFilter(where: OrganizationIdFilter): Prisma.SubscriptionWhe
 export async function deleteTestOrganization(args: { where: { id: string } }) {
   // eslint-disable-next-line no-restricted-syntax -- platformDb: nessuna azienda da impostare
   return platformDb.$transaction(async (tx) => {
-    await tx.subscription.deleteMany({ where: subscriptionFilter(args.where) });
-    await tx.notification.deleteMany({ where: subscriptionFilter(args.where) as Prisma.NotificationWhereInput });
+    await tx.subscription.deleteMany({ where: organizationIdFilter(args.where) });
+    await tx.notification.deleteMany({ where: organizationIdFilter(args.where) });
+    await tx.organizationSettings.deleteMany({ where: organizationIdFilter(args.where) });
     return tx.organization.delete(args);
   });
 }
 
 export async function deleteTestOrganizations(args: { where: OrganizationIdFilter }) {
-  // Insieme o niente: se la seconda cancellazione fallisce non restano aziende senza abbonamento.
+  // Insieme o niente: se la cancellazione delle aziende fallisce non restano aziende senza abbonamento.
   // eslint-disable-next-line no-restricted-syntax -- platformDb: nessuna azienda da impostare
   return platformDb.$transaction(async (tx) => {
-    await tx.subscription.deleteMany({ where: subscriptionFilter(args.where) });
+    await tx.subscription.deleteMany({ where: organizationIdFilter(args.where) });
     // L'uscita di un membro scrive notifiche member_left nell'azienda: FK Restrict.
-    await tx.notification.deleteMany({ where: subscriptionFilter(args.where) as Prisma.NotificationWhereInput });
+    await tx.notification.deleteMany({ where: organizationIdFilter(args.where) });
+    await tx.organizationSettings.deleteMany({ where: organizationIdFilter(args.where) });
     return tx.organization.deleteMany(args);
   });
 }

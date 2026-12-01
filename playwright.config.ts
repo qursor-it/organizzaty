@@ -6,9 +6,9 @@ import { STORAGE_STATE } from "./e2e/seed";
 /**
  * Configurazione E2E (vedi docs/TESTING.md § E2E).
  *
- * Fuori da CI Playwright avvia da sé tutto ciò che serve al flusso completo del
+ * Playwright avvia da sé tutto ciò che serve al flusso completo del
  * documento preventivo — app, sidecar PDF, doppio dello storage — e riusa i
- * processi già in ascolto (`reuseExistingServer`). Un server di sviluppo già
+ * processi già in ascolto in locale (`reuseExistingServer`). Un server di sviluppo già
  * avviato a mano viene quindi riusato così com'è: se non ha le variabili S3
  * qui sotto, la generazione della versione fallisce sullo storage. In quel caso
  * fermalo e lascia partire Playwright.
@@ -16,6 +16,8 @@ import { STORAGE_STATE } from "./e2e/seed";
 
 const PDF_PORT = process.env.PDF_PORT ?? "4367";
 const S3_PORT = process.env.E2E_S3_PORT ?? "4398";
+const COLLAB_PORT = process.env.COLLAB_PORT ?? "4366";
+const APP_URL = process.env.BASE_URL ?? "http://localhost:3000";
 
 /**
  * Segreto del canale app → sidecar PDF, condiviso fra i due processi avviati
@@ -48,6 +50,11 @@ const NO_SMTP_ORIGIN = `http://127.0.0.1:${NO_SMTP_PORT}`;
  */
 const appEnv = {
   ORGANIZZATY_HOSTED: "true",
+  APP_URL,
+  NEXTAUTH_URL: APP_URL,
+  NEXT_PUBLIC_COLLAB_WS_URL: `ws://localhost:${COLLAB_PORT}`,
+  COLLAB_WS_ORIGIN: `ws://localhost:${COLLAB_PORT}`,
+  COLLAB_INTERNAL_URL: `http://127.0.0.1:${COLLAB_PORT}`,
   SMTP_HOST: "127.0.0.1",
   SMTP_PORT: String(E2E_SMTP_PORT),
   SMTP_SECURE: "false",
@@ -132,7 +139,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   reporter: process.env.CI ? "github" : [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: process.env.BASE_URL ?? "http://localhost:3000",
+    baseURL: APP_URL,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },
@@ -146,28 +153,28 @@ export default defineConfig({
       dependencies: ["setup"],
     },
   ],
-  webServer: process.env.CI
+  webServer: process.env.E2E_EXTERNAL_SERVER === "true"
     ? undefined
     : [
         {
           // E2E_APP_COMMAND="pnpm start" prova una build di produzione (dopo `NEXT_STANDALONE=false pnpm build`).
           command: process.env.E2E_APP_COMMAND ?? "pnpm dev",
-          url: "http://localhost:3000",
-          reuseExistingServer: true,
+          url: APP_URL,
+          reuseExistingServer: !process.env.CI,
           timeout: 180_000,
           env: appEnv,
         },
         {
           command: `pnpm exec next dev --turbopack -p ${NO_SMTP_PORT}`,
           url: `${NO_SMTP_ORIGIN}/login`,
-          reuseExistingServer: true,
+          reuseExistingServer: !process.env.CI,
           timeout: 180_000,
           env: noSmtpEnv,
         },
         {
           command: `pnpm exec next dev --turbopack -p ${REG_PORT}`,
           url: `${REG_ORIGIN}/login`,
-          reuseExistingServer: true,
+          reuseExistingServer: !process.env.CI,
           timeout: 180_000,
           env: registrationEnv,
         },
@@ -175,7 +182,7 @@ export default defineConfig({
           // Sidecar di stampa: senza, "Genera versione" resta senza PDF.
           command: "pnpm dev:pdf",
           url: `http://127.0.0.1:${PDF_PORT}/healthz`,
-          reuseExistingServer: true,
+          reuseExistingServer: !process.env.CI,
           timeout: 60_000,
           env: {
             PDF_INTERNAL_SECRET,
@@ -191,14 +198,14 @@ export default defineConfig({
           // Usa AUTH_SECRET del .env, lo stesso dell'app (il valore di default
           // compromesso lo fa rifiutare di partire).
           command: "pnpm exec tsx services/collab/index.ts",
-          port: Number(process.env.COLLAB_PORT ?? 4366),
-          reuseExistingServer: true,
+          port: Number(COLLAB_PORT),
+          reuseExistingServer: !process.env.CI,
           timeout: 60_000,
         },
         {
           command: "pnpm exec tsx e2e/s3-stub.ts",
           url: `http://127.0.0.1:${S3_PORT}/`,
-          reuseExistingServer: true,
+          reuseExistingServer: !process.env.CI,
           timeout: 30_000,
           env: { E2E_S3_PORT: S3_PORT },
         },

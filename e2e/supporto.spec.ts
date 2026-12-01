@@ -220,6 +220,8 @@ test.describe.serial("Accesso del supporto", () => {
 
   test("l'owner attiva l'accesso: scadenza visibile ed email", async () => {
     await owner.goto("/dashboard/impostazioni#avanzate");
+    // L'interruttore cambia in un altro contesto. Un cambio di solo hash non rilegge la pagina.
+    await owner.reload();
     await expect(owner.getByText("Il supporto non ha accesso ai dati dell'azienda.")).toBeVisible();
     await owner.getByRole("button", { name: /Autorizza il supporto per 72 ore/ }).click();
     await expect(owner.getByText(/Accesso attivo.*fino al \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
@@ -395,7 +397,7 @@ test.describe.serial("Accesso del supporto", () => {
     // Il consenso e' revocato dalla piattaforma e l'owner non vede piu' la scheda.
     const vivi = await withDb((db) => db.query(`select 1 from "SupportAccessGrant" where "organizationId" = $1 and "revokedAt" is null`, [ORG]));
     expect(vivi.rows).toHaveLength(0);
-    await owner.goto("/dashboard/impostazioni");
+    await owner.reload();
     await expect(owner.getByRole("heading", { level: 1, name: "Impostazioni" })).toBeVisible();
     await expect(owner.getByRole("button", { name: /Autorizza il supporto|Revoca ora/ })).toHaveCount(0);
   });

@@ -1,15 +1,12 @@
-import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { Client } from "pg";
 import yazl from "yazl";
+import { pgTool } from "@/lib/pg-tools";
 import { applyMissingMigrations, ensureMigrationsTable, listMigrations } from "@/modules/imports/import.migrations";
-
-const run = promisify(execFile);
 
 /**
  * Archivio "tipo desktop" per i test dell'importatore (C3): stesso schema, stessi
@@ -65,8 +62,6 @@ export type DesktopArchiveResult = {
   };
 };
 
-const DEFAULT_ADMIN_URL = "postgresql://hub:hubverify@127.0.0.1:15432/postgres";
-const CONTAINER = "hub-verify-pg";
 const TABLES = [
   "Organization", "OrganizationSettings", "User", "UserProfile", "Membership", "Client",
   "Task", "Note", "Quote", "QuoteVersion", "QuotePdf", "Invoice", "Attachment",
@@ -292,7 +287,8 @@ function writeZip(
 }
 
 export async function buildDesktopArchive(opts: DesktopArchiveOptions = {}): Promise<DesktopArchiveResult> {
-  const adminUrl = opts.adminUrl ?? DEFAULT_ADMIN_URL;
+  const adminUrl = opts.adminUrl ?? process.env.DATABASE_URL;
+  if (!adminUrl) throw new Error("DATABASE_URL richiesta per creare la fixture desktop");
   const dbName = `hub_import_fixture_${randomBytes(5).toString("hex")}`;
   const dir = await mkdtemp(join(tmpdir(), "desktop-archive-"));
   const zipPath = opts.outPath ?? join(dir, "desktop.zip");
@@ -338,13 +334,9 @@ export async function buildDesktopArchive(opts: DesktopArchiveOptions = {}): Pro
       `SELECT datcollate AS collate, datctype AS ctype FROM pg_database WHERE datname = current_database()`,
     )).rows[0];
 
-    // Dump come il desktop: -Fc, senza --no-owner ne' --no-acl. Si scrive dentro il container.
-    const inside = `/tmp/${dbName}.backup`;
+    // Dump come il desktop: -Fc, senza --no-owner ne' --no-acl.
     const local = join(dir, "dump.backup");
-    const env = { ...process.env, MSYS_NO_PATHCONV: "1" };
-    await run("docker", ["exec", CONTAINER, "pg_dump", "-U", "hub", "-d", dbName, "-Fc", "-f", inside], { env });
-    await run("docker", ["cp", `${CONTAINER}:${inside}`, local], { env });
-    await run("docker", ["exec", CONTAINER, "rm", "-f", inside], { env });
+    await pgTool("pg_dump", ["-Fc", "-f", local], { url: withDb(adminUrl, dbName) });
     let dump = await readFile(local);
     if (opts.corruptDump) dump = dump.subarray(0, Math.max(16, Math.floor(dump.length / 3)));
 

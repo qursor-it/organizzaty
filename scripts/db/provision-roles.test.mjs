@@ -1,15 +1,10 @@
-// Test con `node --test scripts/db/provision-roles.test.mjs`. Vitest non lo raccoglie:
-// il suo include copre solo src/ e services/ con estensione .ts/.tsx.
-// Richiede DATABASE_URL di un Postgres con le migration applicate (hub-verify-pg, 15432).
+// Test con `pnpm test:db-roles` su un PostgreSQL di prova con le migrazioni applicate.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import pg from "pg";
 import { provisionRoles } from "./provision-roles.mjs";
 
-if (!process.env.DATABASE_URL) {
-  console.log("provision-roles.test.mjs saltato: serve DATABASE_URL di un Postgres con le migration applicate.");
-  process.exit(0);
-}
+assert.ok(process.env.DATABASE_URL?.trim(), "DATABASE_URL del PostgreSQL di prova è obbligatorio");
 const baseUrl = new URL(process.env.DATABASE_URL);
 baseUrl.searchParams.delete("schema");
 const n = Date.now();

@@ -48,6 +48,7 @@ export function KanbanViewTabs({
       {ITEMS.map((item) => (
         <Link
           key={item.value}
+          aria-current={view === item.value ? "page" : undefined}
           href={`${basePath}?workspace=${workspaceId}${item.value === "archive" ? "&view=archive" : ""}`}
           className={cn(
             "inline-flex h-[calc(100%-1px)] items-center justify-center gap-1.5 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-all",

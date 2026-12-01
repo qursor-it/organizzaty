@@ -1,30 +1,15 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ACTION_LABELS, actionLabel, actionTone, savedStatusLabel, signupSourceLabel, sourceLabel } from "./labels";
+import { actionLabel, actionTone, savedStatusLabel, signupSourceLabel, sourceLabel } from "./labels";
 
 describe("actionLabel", () => {
   it.each([
-    "subscription.plan_changed",
-    "subscription.trial_extended",
-    "subscription.activated",
-    "subscription.suspended",
-    "subscription.reactivated",
-    "subscription.note_changed",
-    "plan.changed",
-    "plan.modules_changed",
-    "platform_settings.changed",
-    "platform_settings.default_plan_changed",
-    "totp.reset",
-    "registration.opened",
-    "registration.closed",
-    "registration.legal_changed",
-    "registration.cap_changed",
-    "registration.cap_reached",
-    "registration.requests_cap_reached",
-    "organization.self_registered",
-  ])("%s ha un nome italiano", (action) => {
-    expect(actionLabel(action)).not.toBe(action);
+    ["account.erased", "Account anonimizzato"],
+    ["member.left", "Membro uscito dall'azienda"],
+    ["account.restore_left_without_owner", "Uscita ripristinata senza un titolare"],
+    ["organization.import.completed", "Importazione dell'azienda completata"],
+    ["organization.deleted", "Azienda cancellata"],
+  ])("%s ha un'etichetta leggibile", (action, label) => {
+    expect(actionLabel(action)).toBe(label);
   });
 
   it("un'azione sconosciuta resta col nome grezzo", () => {
@@ -59,37 +44,6 @@ describe("signupSourceLabel", () => {
     expect(signupSourceLabel("platform")).toBe("Pannello");
     expect(signupSourceLabel("self_registration")).toBe("Registrazione");
     expect(signupSourceLabel("altro")).toBe("altro");
-  });
-});
-
-describe("completezza delle etichette del registro", () => {
-  const root = process.cwd();
-  const read = (file: string) => readFileSync(join(root, file), "utf8");
-  const found = new Set<string>();
-  for (const file of [
-    "src/modules/platform/platform.service.ts",
-    "src/modules/platform/organization-create.service.ts",
-    "src/modules/platform/owner-invitation.service.ts",
-    "src/modules/registration/registration.create.ts",
-    "src/modules/subscriptions/subscription.service.ts",
-    "src/modules/support/support.session.service.ts",
-  ]) {
-    const text = read(file);
-    for (const m of text.matchAll(/platformAction:[^,}\n]*/g)) {
-      for (const k of m[0].matchAll(/"([a-z_]+\.[a-z_]+)"/g)) found.add(k[1]!);
-    }
-    for (const m of text.matchAll(/recordPlatformAudit\(\s*(?:\w+,\s*)?\{[^}]*?\baction:\s*"([a-z_]+\.[a-z_]+)"/g)) {
-      found.add(m[1]!);
-    }
-  }
-  for (const m of read("scripts/platform-admin.mjs").matchAll(/audit\("([a-z_]+\.[a-z_]+)"/g)) found.add(m[1]!);
-
-  it("trova le azioni scritte nel codice", () => {
-    expect(found.size).toBeGreaterThan(12);
-  });
-
-  it.each([...found])("%s ha un nome italiano", (action) => {
-    expect(ACTION_LABELS[action]).toBeDefined();
   });
 });
 

@@ -10,6 +10,7 @@ import {
 import { Role } from "@/generated/prisma/client";
 import { prisma, platformDb } from "@/lib/db";
 import type { AuthUser } from "@/lib/permissions";
+import { getOrCreate, setBrandLogo } from "@/modules/settings/settings.repository";
 import { QUOTE_TEMPLATE_STANDARD_V1 } from "./quote.types";
 
 /**
@@ -148,7 +149,18 @@ afterEach(async () => {
 
 describe("createQuoteVersion su database reale", () => {
   it("scrive versione e PDF, collegati fra loro", async () => {
-    const result = await createQuoteVersion(actor, quoteId!);
+    const { brandLogoUrl, brandLogoStorageKey, brandLogoMimeType, updatedById } = await getOrCreate();
+    const storageKey = `org/${TEST_ORGANIZATION_ID}/settings/test-logo.png`;
+    const logo = Buffer.from("logo fixture");
+    stored.set(storageKey, logo);
+    await setBrandLogo({
+      brandLogoUrl: "/api/v1/settings/brand-logo",
+      brandLogoStorageKey: storageKey,
+      brandLogoMimeType: "image/png",
+    }, actor.id);
+    const result = await createQuoteVersion(actor, quoteId!).finally(() =>
+      setBrandLogo({ brandLogoUrl, brandLogoStorageKey, brandLogoMimeType }, updatedById),
+    );
 
     const versions = await prisma.quoteVersion.findMany({
       where: { quoteId: quoteId! },
@@ -161,7 +173,7 @@ describe("createQuoteVersion su database reale", () => {
       `org/${TEST_ORGANIZATION_ID}/quotes/${quoteId}/versions/1/document.pdf`,
     );
     expect(stored.has(`org/${TEST_ORGANIZATION_ID}/quotes/${quoteId}/versions/1/document.pdf`)).toBe(true);
-    // Il manifest dice che i byte del logo di brand sono davvero stati copiati.
+    expect(stored.get(`org/${TEST_ORGANIZATION_ID}/quotes/${quoteId}/versions/1/brand-logo.png`)).toEqual(logo);
     expect(versions[0].assetManifest).toMatchObject({
       brandLogo: { copied: true },
     });

@@ -4,9 +4,7 @@
  * spente; il servizio ospitato da Qursor le accende con ORGANIZZATY_HOSTED=true.
  * La variabile si legge a ogni chiamata, non all'import.
  *
- * Solo lato server, per convenzione (la fa rispettare edition.client-guard.test.ts):
- * in un componente client process.env.ORGANIZZATY_HOSTED e' undefined e hasFeature
- * risponderebbe false per sbaglio. I client leggono HostedFeaturesProvider.
+ * I componenti client leggono HostedFeaturesProvider. Il sidecar usa questo modulo fuori da Next.
  */
 export type Feature = "planLimits" | "billing" | "supportAccess";
 

@@ -31,8 +31,7 @@ const h = createImportHarness("ziso");
 const { owner } = h;
 const app = new pg.Client({ connectionString: process.env.DATABASE_URL_APP });
 let good: Awaited<ReturnType<typeof buildDesktopArchive>>;
-let settingsExisted = false;
-let previousEnabled = false;
+let previousEnabled: boolean | null | undefined;
 
 const ownerOf = (id: string): AuthUser => ({ id, role: "owner", isActive: true, via: "ui" }) as AuthUser;
 const createClient = (org: string, name: string) => withOrganization(org, () => prisma.client.create({ data: { name } as never }));
@@ -83,15 +82,14 @@ beforeAll(async () => {
   good = await buildDesktopArchive({ outPath: path.join(h.base, "good.zip") });
   if (hasRoles) await app.connect();
   const row = await owner.query(`SELECT "importEnabled" FROM "PlatformSettings" WHERE id = 'platform'`);
-  settingsExisted = row.rowCount === 1;
-  if (settingsExisted) previousEnabled = row.rows[0].importEnabled;
-  else await owner.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
+  previousEnabled = row.rows[0]?.importEnabled ?? null;
+  if (previousEnabled === null) await owner.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
   await owner.query(`UPDATE "PlatformSettings" SET "importEnabled" = true WHERE id = 'platform'`);
 }, 240_000);
 
 afterAll(async () => {
-  if (settingsExisted) await owner.query(`UPDATE "PlatformSettings" SET "importEnabled" = $1 WHERE id = 'platform'`, [previousEnabled]);
-  else await owner.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
+  if (typeof previousEnabled === "boolean") await owner.query(`UPDATE "PlatformSettings" SET "importEnabled" = $1 WHERE id = 'platform'`, [previousEnabled]);
+  else if (previousEnabled === null) await owner.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
   if (hasRoles) await app.end();
   await h.teardown();
 }, 120_000);

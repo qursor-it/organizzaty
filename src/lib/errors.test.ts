@@ -26,6 +26,7 @@ describe("errori applicativi", () => {
     expect(new InvalidStateTransitionError().code).toBe(
       "INVALID_STATE_TRANSITION",
     );
+    expect(new InvalidStateTransitionError().httpStatus).toBe(409);
     expect(new StorageUnavailableError().code).toBe("STORAGE_UNAVAILABLE");
     expect(new StorageUnavailableError().httpStatus).toBe(503);
   });

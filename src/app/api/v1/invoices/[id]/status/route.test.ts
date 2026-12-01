@@ -58,5 +58,6 @@ describe("POST /api/v1/invoices/[id]/status", () => {
     expect(status).toBe(200);
     expect(body).toHaveProperty("data");
     expect(body.data).toHaveProperty("status", "paid");
+    expect(changeInvoiceStatus).toHaveBeenCalledWith(owner, "i1", { status: "paid" });
   });
 });

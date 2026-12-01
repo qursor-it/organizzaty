@@ -47,11 +47,8 @@ RUN pnpm prisma generate
 # suo font (anteprima e PDF ripiegano su un font di sistema).
 RUN node scripts/copy-excalidraw-fonts.mjs && node scripts/copy-doc-fonts.mjs
 
-# Quality Gate DENTRO l'immagine (usato dal Jenkinsfile con
-# `docker build --target checks`): lint + typecheck sempre, test condizionali via
-# build-arg RUN_TESTS (impostato in base al marker [TEST] nel messaggio di commit).
-# Riusa i layer di builder-base → nessun install separato. La ARG RUN_TESTS sta
-# DOPO lint/typecheck così cambiare solo il flag dei test non li invalida.
+# `docker build --target checks` esegue lint, typecheck e test unitari.
+# Riusa i layer di builder-base senza un'installazione separata.
 # Ogni stage produce un marker che `checks` copia, così `docker build --target
 # checks` li richiede tutti e fallisce se uno solo fallisce. Ordine pensato per
 # la MEMORIA: tsc (il più pesante, 3 GB) gira da solo e per primo; solo dopo
@@ -69,16 +66,9 @@ COPY --from=typecheck /typecheck.ok /typecheck.ok
 RUN --mount=type=cache,id=lint-cache,target=/app/.next/cache \
     NODE_OPTIONS=--max-old-space-size=1536 pnpm lint && touch /lint.ok
 
-# Test condizionali via build-arg RUN_TESTS (marker [TEST] nel commit). La ARG
-# sta qui: cambiare solo il flag non invalida lint e typecheck.
 FROM builder-base AS tests
 COPY --from=typecheck /typecheck.ok /typecheck.ok
-ARG RUN_TESTS=false
-RUN if [ "$RUN_TESTS" = "true" ]; then \
-      NODE_OPTIONS=--max-old-space-size=1536 pnpm test --maxWorkers=2 --reporter=verbose; \
-    else \
-      echo "Test saltati (nessun [TEST] nel messaggio di commit)."; \
-    fi \
+RUN NODE_OPTIONS=--max-old-space-size=1536 pnpm test --maxWorkers=2 --reporter=dot \
     && touch /tests.ok
 
 FROM base AS checks

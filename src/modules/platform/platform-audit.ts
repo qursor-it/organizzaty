@@ -2,6 +2,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { platformDb, type PlatformDbClient } from "@/lib/db";
 import type { PlatformAdminActor } from "@/lib/platform/as-platform";
 import { SECRET_NAME } from "@/modules/exports/export.rewrite";
+import type { PlatformAuditAction } from "./platform-audit-actions";
 
 /**
  * Registro delle azioni di piattaforma (`PlatformAuditLog`). Si scrive con `platformDb`: la tabella
@@ -12,7 +13,7 @@ import { SECRET_NAME } from "@/modules/exports/export.rewrite";
 export interface PlatformAuditEntry {
   /** Chi agisce dal pannello; `null` = azione di sistema (test, script). */
   actor: PlatformAdminActor | null;
-  action: string;
+  action: PlatformAuditAction;
   /** Azienda toccata, se c'e'. */
   organizationId?: string;
   entityType: string;

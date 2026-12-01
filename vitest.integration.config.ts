@@ -19,6 +19,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
+    globalSetup: ["./src/tests/integration/check-ci-database.ts"],
     include: ["src/**/*.integration.test.ts", "scripts/db/**/*.integration.test.ts"],
     setupFiles: ["./src/tests/integration/no-external-services.ts"],
     fileParallelism: false,

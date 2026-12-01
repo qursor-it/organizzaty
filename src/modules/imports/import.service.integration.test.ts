@@ -29,8 +29,7 @@ import { abortImport, completeImportUpload, getLatestImport, presignImportPart, 
 const A = "zinteg-svc-a";
 const B = "zinteg-svc-b";
 const owner = new pg.Client({ connectionString: process.env.DATABASE_URL });
-let settingsExisted = false;
-let previousEnabled = false;
+let previousEnabled: boolean | null | undefined;
 
 const ownerOf = (id: string): AuthUser => ({ id, role: "owner", isActive: true, via: "ui" }) as AuthUser;
 const memberOf = (id: string): AuthUser => ({ id, role: "member", isActive: true, via: "ui" }) as AuthUser;
@@ -67,15 +66,14 @@ beforeAll(async () => {
     await owner.query(`INSERT INTO "User" (id, name, email, "updatedAt") VALUES ($1, 'Prova', $2, now()) ON CONFLICT DO NOTHING`, [`zinteg-${u}`, `zinteg-${u}@test.local`]);
   }
   const row = await owner.query(`SELECT "importEnabled" FROM "PlatformSettings" WHERE id = 'platform'`);
-  settingsExisted = row.rowCount === 1;
-  if (settingsExisted) previousEnabled = row.rows[0].importEnabled;
-  else await owner.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
+  previousEnabled = row.rows[0]?.importEnabled ?? null;
+  if (previousEnabled === null) await owner.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
   await setEnabled(true);
 }, 60_000);
 
 afterAll(async () => {
-  if (settingsExisted) await setEnabled(previousEnabled);
-  else await owner.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
+  if (typeof previousEnabled === "boolean") await setEnabled(previousEnabled);
+  else if (previousEnabled === null) await owner.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
   await owner.query(`DELETE FROM "AuditLog" WHERE "organizationId" = ANY($1)`, [[A, B]]);
   await owner.query(`DELETE FROM "ImportJob" WHERE "organizationId" = ANY($1)`, [[A, B]]);
   await owner.query(`DELETE FROM "Subscription" WHERE "organizationId" = ANY($1)`, [[A, B]]);

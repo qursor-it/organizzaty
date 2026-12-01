@@ -32,8 +32,7 @@ const B = "zinteg-rt-b";
 const UA = "zinteg-ru-a";
 const UB = "zinteg-ru-b";
 const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
-let settingsExisted = false;
-let previousEnabled = false;
+let previousEnabled: boolean | null | undefined;
 
 const user = (id: string, organizationId: string) =>
   ({ id, name: "Prova", email: `${id}@test.local`, role: "owner", isActive: true, isServiceAccount: false, organizationId, moduleAccess: {}, via: "ui" }) as never;
@@ -66,15 +65,14 @@ beforeAll(async () => {
     await db.query(`INSERT INTO "User" (id, name, email, "updatedAt") VALUES ($1, 'Prova', $2, now()) ON CONFLICT DO NOTHING`, [u, `${u}@test.local`]);
   }
   const row = await db.query(`SELECT "importEnabled" FROM "PlatformSettings" WHERE id = 'platform'`);
-  settingsExisted = row.rowCount === 1;
-  if (settingsExisted) previousEnabled = row.rows[0].importEnabled;
-  else await db.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
+  previousEnabled = row.rows[0]?.importEnabled ?? null;
+  if (previousEnabled === null) await db.query(`INSERT INTO "PlatformSettings" (id, "updatedAt") VALUES ('platform', now())`);
   await setEnabled(true);
 }, 60_000);
 
 afterAll(async () => {
-  if (settingsExisted) await setEnabled(previousEnabled);
-  else await db.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
+  if (typeof previousEnabled === "boolean") await setEnabled(previousEnabled);
+  else if (previousEnabled === null) await db.query(`DELETE FROM "PlatformSettings" WHERE id = 'platform'`);
   await db.query(`DELETE FROM "AuditLog" WHERE "organizationId" = ANY($1)`, [[A, B]]);
   await db.query(`DELETE FROM "ImportJob" WHERE "organizationId" = ANY($1)`, [[A, B]]);
   await db.query(`DELETE FROM "Subscription" WHERE "organizationId" = ANY($1)`, [[A, B]]);

@@ -148,10 +148,11 @@ test.describe.serial("Uscita di un membro", () => {
   test("1. il member scarica l'archivio ed esce", async () => {
     const page = member.page;
     await page.goto("/dashboard/profilo#lascia-azienda");
-    await expect(page.getByText("Scarica i tuoi dati e lascia l'azienda")).toBeVisible();
-    await expect(page.getByText(/1 nota privata/)).toBeVisible();
+    const scheda = page.locator("#lascia-azienda").filter({ visible: true });
+    await expect(scheda.getByText("Scarica i tuoi dati e lascia l'azienda")).toBeVisible();
+    await expect(scheda.getByText(/1 nota privata/)).toBeVisible();
 
-    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Scarica l'archivio dei tuoi dati" }).click()]);
+    const [download] = await Promise.all([page.waitForEvent("download"), scheda.getByRole("link", { name: "Scarica l'archivio dei tuoi dati" }).click()]);
     const stream = await download.createReadStream();
     const chunks: Buffer[] = [];
     for await (const c of stream) chunks.push(c as Buffer);
@@ -204,7 +205,7 @@ test.describe.serial("Uscita di un membro", () => {
     await expect(page.getByTestId("export-status")).toContainText("L'archivio è pronto", { timeout: 120_000 });
 
     await page.goto("/dashboard/note");
-    await expect(page.getByText("Nota pubblica del membro")).toBeVisible();
-    await expect(page.getByText("Ex membro").first()).toBeVisible();
+    const nota = page.getByRole("button", { name: /^Nota pubblica del membro/ });
+    await expect(nota).toContainText("Ex membro");
   });
 });

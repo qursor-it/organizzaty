@@ -1,3 +1,4 @@
+import { ACTION_LABELS, type PlatformAuditAction } from "@/modules/platform/platform-audit-actions";
 import { formatRome } from "@/lib/datetime";
 import { formatBytes } from "@/lib/format-size";
 import type { Tone } from "@/lib/status-badge";
@@ -60,45 +61,6 @@ export function formatSeats(used: number, limit: number | null): string {
   return formatUsage(String(used), limit === null ? null : String(limit));
 }
 
-/** Nomi italiani delle azioni del registro di piattaforma; quelle sconosciute restano col nome grezzo. */
-export const ACTION_LABELS: Record<string, string> = {
-  "subscription.plan_changed": "Fascia dell'azienda cambiata",
-  "subscription.trial_extended": "Prova prorogata",
-  "subscription.activated": "Abbonamento attivato",
-  "subscription.suspended": "Azienda sospesa",
-  "subscription.reactivated": "Azienda riattivata",
-  "subscription.note_changed": "Nota interna modificata",
-  "subscription.overrides_changed": "Limiti e moduli dell'azienda modificati",
-  "subscription.status_changed": "Stato dell'abbonamento modificato",
-  "plan.changed": "Fascia modificata",
-  "plan.limits_changed": "Limiti della fascia modificati",
-  "plan.modules_changed": "Moduli della fascia modificati",
-  "platform_settings.changed": "Impostazioni di piattaforma modificate",
-  "platform_settings.default_plan_changed": "Fascia di prova cambiata",
-  "registration.opened": "Registrazione aperta",
-  "registration.closed": "Registrazione chiusa",
-  "registration.legal_changed": "Testi legali della registrazione modificati",
-  "registration.cap_changed": "Tetto giornaliero della registrazione modificato",
-  "organization.deletion_requested": "Cancellazione dell'azienda richiesta dall'owner",
-  "organization.deletion_started": "Cancellazione dell'azienda avviata dalla piattaforma",
-  "organization.deletion_cancelled": "Cancellazione dell'azienda annullata",
-  "deletion.settings_changed": "Impostazioni delle cancellazioni modificate",
-  "registration.cap_reached": "Tetto giornaliero delle registrazioni raggiunto",
-  "registration.requests_cap_reached": "Contatore giornaliero delle richieste di registrazione esaurito",
-  "organization.created": "Azienda creata",
-  "organization.self_registered": "Azienda registrata da sola",
-  "invitation.issued": "Invito all'owner emesso",
-  "invitation.resent": "Invito all'owner rinviato",
-  "invitation.revoked": "Invito all'owner revocato",
-  "support.access_enabled": "Accesso del supporto acceso",
-  "support.access_disabled": "Accesso del supporto spento",
-  "support.session_started": "Ingresso del supporto",
-  "support.session_ended": "Uscita del supporto",
-  "totp.reset": "Secondo fattore azzerato",
-  "platform_admin.granted": "Amministratore della piattaforma aggiunto",
-  "platform_admin.revoked": "Amministratore della piattaforma revocato",
-};
-
 /** Tono del chip dell'azione nel registro; quelle non elencate restano neutre. */
 export const ACTION_TONES: Record<string, Tone> = {
   "subscription.suspended": "danger",
@@ -138,5 +100,5 @@ export function actionTone(action: string): Tone {
 }
 
 export function actionLabel(action: string): string {
-  return ACTION_LABELS[action] ?? action;
+  return Object.hasOwn(ACTION_LABELS, action) ? ACTION_LABELS[action as PlatformAuditAction] : action;
 }

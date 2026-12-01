@@ -205,7 +205,9 @@ test.describe.serial("Registrazione aperta", () => {
     await expect(page.getByText(ADMIN.email)).toHaveCount(0);
     // Azienda in prova nata dalla registrazione: la creazione con password e' spenta, con il perche'.
     await expect(page.getByRole("button", { name: "Crea con password" })).toBeDisabled();
-    await expect(page.getByText("Nelle aziende in prova i colleghi si aggiungono con un invito")).toBeVisible();
+    await expect(page.getByRole("paragraph").filter({
+      hasText: "Nelle aziende in prova i colleghi si aggiungono con un invito",
+    })).toBeVisible();
 
     const row = await withDb(async (db) => {
       const r = await db.query<{ orgId: string; status: string; source: string; accepted: number }>(
@@ -274,7 +276,6 @@ test.describe.serial("Registrazione aperta", () => {
     const mail = await waitForEmailCount(dir, MAIN.email, 2);
     expect(mail).toContain("sola azienda");
     expect(mail).not.toContain("/registrati/conferma/");
-    await page.waitForTimeout(1500);
     const counts = await withDb(async (db) => ({
       memberships: (await db.query(`select 1 from "Membership" m join "User" u on u."id" = m."userId" where u."email" = $1`, [MAIN.email])).rowCount,
       second: (await db.query(`select 1 from "Organization" where "name" = 'Seconda Azienda Srl E2E'`)).rowCount,
@@ -292,11 +293,7 @@ test.describe.serial("Registrazione aperta", () => {
       texts.push(await submitRequest(page, { name: `Raffica ${i}`, email: mailOf(`raffica${i}`), org: `Raffica ${i} Srl E2E` }));
     }
     expect(new Set(texts).size).toBe(1);
-    await expect(async () => {
-      const { rows } = await withDb((db) => db.query<{ n: number }>(`select count(*)::int as n from "PendingRegistration" where "email" like $1`, [`${R.emailPrefix}raffica%`]));
-      expect(rows[0]!.n).toBe(10);
-    }).toPass({ timeout: 30_000 });
-    await page.waitForTimeout(2500);
+    // submitRequest attende la risposta della Server Action, comprese le scritture e l'invio.
     const { rows } = await withDb((db) => db.query<{ n: number }>(`select count(*)::int as n from "PendingRegistration" where "email" like $1`, [`${R.emailPrefix}raffica%`]));
     expect(rows[0]!.n).toBe(10);
     expect(emailsTo(dir, mailOf("raffica11"))).toHaveLength(0);
@@ -344,7 +341,6 @@ test.describe.serial("Registrazione aperta", () => {
     const mail = await waitForEmail(dir, R.invitedEmail);
     expect(mail).toContain("invito in sospeso");
     expect(mail).not.toContain("/registrati/conferma/");
-    await page.waitForTimeout(1500);
     const pending = await withDb((db) => db.query(`select 1 from "PendingRegistration" where "email" = $1`, [R.invitedEmail]));
     expect(pending.rowCount).toBe(0);
     await ctx.close();

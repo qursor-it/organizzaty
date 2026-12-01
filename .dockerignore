@@ -49,3 +49,4 @@ docs
 to-be-planned
 Jenkinsfile
 docker-compose*.yml
+!docker-compose.selfhost.yml

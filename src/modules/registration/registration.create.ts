@@ -3,7 +3,7 @@ import type { PlatformDbClient } from "@/lib/db";
 import { normalizeEmail } from "@/lib/email";
 import { rateLimit, rateLimitReset } from "@/lib/rate-limit";
 import * as createRepo from "@/modules/platform/organization-create.repository";
-import { recordPlatformAudit } from "@/modules/platform/platform-audit";
+import { recordPlatformAudit, type PlatformAuditEntry } from "@/modules/platform/platform-audit";
 import { insertTrialSubscription } from "@/modules/subscriptions/subscription.service";
 
 /**
@@ -57,7 +57,7 @@ export async function isDailyCapReached(db: PlatformDbClient, dailyCap: number, 
  * al giorno (chiave del rate limit col giorno UTC), senza email ne' nomi. Se la riga non si scrive la chiave si libera,
  * cosi' il prossimo tentativo riprova. Best effort: un errore qui non cambia l'esito per chi si registra.
  */
-async function noteDailySignal(signal: { keyPrefix: string; action: string; warning: string }, now: Date): Promise<void> {
+async function noteDailySignal(signal: { keyPrefix: string; action: PlatformAuditEntry["action"]; warning: string }, now: Date): Promise<void> {
   const day = now.toISOString().slice(0, 10);
   const key = `${signal.keyPrefix}:${day}`;
   try {

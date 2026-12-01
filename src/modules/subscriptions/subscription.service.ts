@@ -3,7 +3,7 @@ import type { PlatformDbClient } from "@/lib/db";
 import { withOrganization } from "@/lib/organization-context";
 import type { PlatformAdminActor } from "@/lib/platform/as-platform";
 import { deletionNoticesReady } from "@/modules/org-deletion/org-deletion.notices";
-import { recordPlatformAudit, writePlatformAudit } from "@/modules/platform/platform-audit";
+import { recordPlatformAudit, writePlatformAudit, type PlatformAuditEntry } from "@/modules/platform/platform-audit";
 import { writeAuditLog } from "@/modules/audit/audit.service";
 import type { AuditInput } from "@/modules/audit/audit.types";
 import { invalidateEntitlements, UNLIMITED_OVERRIDE } from "./subscription.entitlements";
@@ -48,7 +48,7 @@ interface ActorOptions {
 async function auditOrganization(
   organizationId: string,
   options: ActorOptions,
-  action: AuditInput["action"],
+  action: AuditInput["action"] & PlatformAuditEntry["action"],
   entityId: string,
   before: unknown,
   after: unknown,

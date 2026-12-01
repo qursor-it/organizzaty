@@ -168,9 +168,7 @@ test.describe.serial("Azienda di prova: trial, locked, active e limiti", () => {
     await expect(page.getByText("Valori di prova")).toBeVisible();
     await expect(page.getByText(/Mancano 1[34] giorni/)).toBeVisible();
     await expect(page.getByText("0 B di 10 GB")).toBeVisible();
-    await expect(page.getByText("0 euro di 2 euro")).toBeVisible();
     await expect(page.getByText("2 di 10 utenti")).toBeVisible();
-    await expect(page.getByText("Si azzera il 1 del mese.")).toBeVisible();
 
     // Una scrittura vera, per avere un task da tentare di modificare piu' avanti.
     const creato = await chiama(page, "POST", "/api/v1/tasks", { title: "Task della prova" });

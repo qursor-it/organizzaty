@@ -83,7 +83,7 @@ async function semina(db: Client) {
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test.describe.serial("Azienda con la prova scaduta", () => {
+test.describe("Azienda con la prova scaduta", () => {
   test.beforeAll(async () => {
     await withDb(semina);
   });
@@ -117,6 +117,7 @@ test.describe.serial("Azienda con la prova scaduta", () => {
   });
 
   test("l'owner finisce sulla pagina di blocco, esporta, le API rifiutano, Esci va al login", async ({ page }) => {
+    await withDb((db) => db.query(`update "Subscription" set "trialEndsAt" = now() - interval '1 day' where "organizationId" = $1`, [ORG]));
     await accedi(page, OWNER.email);
     await page.waitForURL(/\/dashboard\/bloccato/);
     await expect(page.getByText("La tua prova è finita")).toBeVisible();
@@ -154,6 +155,7 @@ test.describe.serial("Azienda con la prova scaduta", () => {
   });
 
   test("un member vede solo Esci e il rimando al titolare", async ({ page }) => {
+    await withDb((db) => db.query(`update "Subscription" set "trialEndsAt" = now() - interval '1 day' where "organizationId" = $1`, [ORG]));
     await accedi(page, MEMBER.email);
     await page.waitForURL(/\/dashboard\/bloccato/);
     await expect(page.getByText(/Rivolgiti al titolare dell'azienda/)).toBeVisible();

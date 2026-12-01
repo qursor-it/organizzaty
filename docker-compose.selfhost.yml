@@ -63,7 +63,7 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:?imposta AUTH_SECRET}
       COLLAB_PORT: "4366"
     ports:
-      - "127.0.0.1:4366:4366"
+      - "127.0.0.1:${HUB_COLLAB_HOST_PORT:-4366}:4366"
     networks:
       - internal
 
@@ -165,7 +165,7 @@ services:
     volumes:
       - organizzaty_files:/data/files
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${HUB_APP_HOST_PORT:-3000}:3000"
     networks:
       - internal
       - pdf_internal
@@ -218,6 +218,6 @@ networks:
 
 volumes:
   organizzaty_pgdata:
-    name: organizzaty_pgdata
+    name: ${HUB_PGDATA_VOLUME:-organizzaty_pgdata}
   organizzaty_files:
-    name: organizzaty_files
+    name: ${HUB_FILES_VOLUME:-organizzaty_files}

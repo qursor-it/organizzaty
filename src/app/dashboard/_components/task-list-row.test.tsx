@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { SOFT_TONE_CLASS, statusTone } from "@/lib/status-badge";
+import { SOFT_TONE_CLASS } from "@/lib/status-badge";
 import { TaskList, TaskListRow, type TaskRowData } from "./task-list-row";
 
 const pushMock = vi.fn();
@@ -98,8 +98,7 @@ describe("TaskListRow", () => {
     expect(screen.queryByText("In corso")).toBeNull();
     // Il colore continua a venire dallo stato: la colonna cambia le parole,
     // non il codice cromatico con cui si legge la board da sempre.
-    expect(pastiglia?.className).toContain(SOFT_TONE_CLASS[statusTone("task", "in_progress")]);
-    expect(pastiglia?.className).not.toContain(SOFT_TONE_CLASS.neutral);
+    expect(pastiglia?.className).toContain(SOFT_TONE_CLASS.info);
   });
 
   it("senza colonna resta l'etichetta generica dello stato", () => {

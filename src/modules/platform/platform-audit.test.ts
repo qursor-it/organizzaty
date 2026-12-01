@@ -28,7 +28,7 @@ describe("recordPlatformAudit", () => {
   it("scrive una riga con l'attore e senza segreti in before/after", async () => {
     const { create, client } = fakeClient();
     await recordPlatformAudit(
-      { actor, action: "x.y", organizationId: "o1", entityType: "T", entityId: "e1", reason: "perche'", before: { secret: 1, a: 1 }, after: { a: 2 } },
+      { actor, action: "plan.changed", organizationId: "o1", entityType: "T", entityId: "e1", reason: "perche'", before: { secret: 1, a: 1 }, after: { a: 2 } },
       client,
     );
     expect(create).toHaveBeenCalledTimes(1);
@@ -36,7 +36,7 @@ describe("recordPlatformAudit", () => {
       data: {
         actorUserId: "u1",
         actorEmail: "admin@example.com",
-        action: "x.y",
+        action: "plan.changed",
         organizationId: "o1",
         entityType: "T",
         entityId: "e1",
@@ -49,7 +49,7 @@ describe("recordPlatformAudit", () => {
 
   it("azione di sistema: attore nullo, before/after assenti", async () => {
     const { create, client } = fakeClient();
-    await recordPlatformAudit({ actor: null, action: "x", entityType: "T", entityId: "e" }, client);
+    await recordPlatformAudit({ actor: null, action: "plan.changed", entityType: "T", entityId: "e" }, client);
     const data = create.mock.calls[0][0].data;
     expect(data).toMatchObject({ actorUserId: null, actorEmail: null, organizationId: null, reason: null });
     expect(data.before).toBeUndefined();
@@ -57,13 +57,13 @@ describe("recordPlatformAudit", () => {
 
   it("before nullo diventa NULL del database", async () => {
     const { create, client } = fakeClient();
-    await recordPlatformAudit({ actor: null, action: "x", entityType: "T", entityId: "e", before: null }, client);
+    await recordPlatformAudit({ actor: null, action: "plan.changed", entityType: "T", entityId: "e", before: null }, client);
     expect(create.mock.calls[0][0].data.before).toBe(Prisma.DbNull);
   });
 
   it("la versione stretta propaga l'errore, quella best effort no", async () => {
     const { client } = fakeClient(true);
-    const entry = { actor: null, action: "x", entityType: "T", entityId: "e" };
+    const entry = { actor: null, action: "plan.changed", entityType: "T", entityId: "e" } as const;
     await expect(recordPlatformAudit(entry, client)).rejects.toThrow("db giu'");
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(writePlatformAudit(entry, client)).resolves.toBeUndefined();

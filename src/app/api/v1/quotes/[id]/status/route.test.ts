@@ -62,5 +62,6 @@ describe("POST /api/v1/quotes/[id]/status", () => {
     expect(status).toBe(200);
     expect(body).toHaveProperty("data");
     expect(body.data).toHaveProperty("status", "sent");
+    expect(changeQuoteStatus).toHaveBeenCalledWith(owner, "q1", { status: "sent" });
   });
 });

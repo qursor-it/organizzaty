@@ -7,7 +7,7 @@ import { hasFeature } from "@/lib/edition";
 import { writeAuditLog } from "@/modules/audit/audit.service";
 import { sendSecurityNotice } from "@/modules/mailer/security-notice";
 import { deleteConfirmedTotp } from "@/modules/totp/totp.repository";
-import { recordPlatformAudit } from "@/modules/platform/platform-audit";
+import { recordPlatformAudit, type PlatformAuditEntry } from "@/modules/platform/platform-audit";
 import { mailOwners } from "@/modules/support/support.service";
 import { getEntitlements, invalidateEntitlements } from "@/modules/subscriptions/subscription.entitlements";
 import type { OrganizationOverridesInput, PlatformSettingsInput, RegistrationSettingsInput } from "@/modules/subscriptions/subscription.schema";
@@ -197,7 +197,7 @@ async function limitActions(admin: PlatformAdminActor): Promise<void> {
 interface Applied {
   change: SubscriptionChange;
   /** Nome dell'azione nel registro di piattaforma; assente = quello della modifica. */
-  platformAction?: string;
+  platformAction?: PlatformAuditEntry["action"];
   /** `false` = il registro del cliente non si scrive (la nota e' interna alla piattaforma). */
   customerAudit?: boolean;
 }

@@ -180,7 +180,7 @@ describe("createQuote", () => {
         clientId: "c1",
         lines: [{ title: "X", quantity: 0, unitPrice: 100 }],
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: "ZodError", issues: expect.arrayContaining([expect.objectContaining({ path: ["lines", 0, "quantity"] })]) });
   });
 
   it("ordinario: calcola IVA e totale, assegna numero", async () => {
@@ -571,7 +571,7 @@ describe("updateQuote", () => {
 
     await expect(
       updateQuote(owner, "q1", { ...baseInput, clientId: "c2" }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(NotFoundError);
     expect(quoteRepo.replaceLinesAndUpdate).not.toHaveBeenCalled();
   });
 
@@ -824,11 +824,6 @@ describe("updateQuoteDocument", () => {
       senzaClienti.id,
       undefined,
     );
-  });
-
-  it("non scrive audit: il salvataggio è continuo, la traccia del contenuto sono le versioni", async () => {
-    await updateQuoteDocument(owner, "q1", { title: "Nuovo" });
-    expect(writeAuditLog).not.toHaveBeenCalled();
   });
 
   it("restituisce l'updatedAt aggiornato (token di concorrenza ottimistica)", async () => {

@@ -47,13 +47,12 @@ describe("KanbanViewTabs", () => {
   });
 
   it("evidenzia la vista corrente", () => {
-    const { container } = tabs("archive");
+    tabs("archive");
     const archivio = screen.getByRole("link", { name: /Archivio/ });
     const board = screen.getByRole("link", { name: /Board/ });
 
-    expect(archivio.className).toContain("bg-background");
-    expect(board.className).not.toContain("bg-background");
-    expect(container).toBeTruthy();
+    expect(archivio.getAttribute("aria-current")).toBe("page");
+    expect(board.hasAttribute("aria-current")).toBe(false);
   });
 
   it("mentre la navigazione è in corso l'icona diventa una rotella", () => {
