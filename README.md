@@ -4,48 +4,64 @@
 
 <h1 align="center">Organizzaty</h1>
 
-<p align="center">
-  Il gestionale open source per freelance, studi e piccoli team.
-</p>
+<p align="center"><strong>Il gestionale open source per freelance, studi e piccoli team.</strong></p>
 
 <p align="center">
   <a href="#cosa-puoi-fare">Funzionalità</a> ·
-  <a href="#self-hosting">Self-hosting</a> ·
+  <a href="#installazione">Installazione</a> ·
+  <a href="#contribuire">Contribuire</a> ·
   <a href="#licenza">Licenza</a>
 </p>
-
-Organizzaty riunisce in un unico spazio clienti, progetti, preventivi e movimenti
-di cassa. Puoi seguire un contatto dal primo colloquio alla consegna del progetto
-e tenere traccia di quanto hai incassato e di cosa resta da incassare.
 
 ![Dashboard di Organizzaty con riepilogo di incassi, spese e saldi](docs/immagini/dashboard.png)
 
 ## Cosa puoi fare
 
-- **Seguire clienti e contatti.** Tieni a portata di mano le anagrafiche, i clienti potenziali e lo storico delle attività.
-- **Organizzare il lavoro.** Suddividi i progetti in task, assegna priorità e segui le scadenze con la vista Kanban e il calendario.
-- **Preparare preventivi.** Crea i documenti, esportali in PDF e tieni traccia dello stato di ciascun preventivo.
-- **Tenere sotto controllo la cassa.** Registra manualmente fatture, pagamenti, spese e movimenti tra conti.
+Organizzaty riunisce clienti, progetti, preventivi e cassa. Puoi seguire un incarico dal primo colloquio all'ultimo pagamento.
+
+| Area | Cosa puoi fare |
+| --- | --- |
+| **Clienti e contatti** | Gestisci anagrafiche, clienti potenziali e storico delle attività. |
+| **Progetti e task** | Assegna priorità e responsabilità, segui le scadenze in Kanban e nel calendario. |
+| **Preventivi** | Prepara documenti, salva le versioni e scarica i PDF. |
+| **Fatture e cassa** | Registra manualmente fatture, pagamenti, spese e trasferimenti tra conti. |
+
+<details>
+<summary>Guarda le schermate Clienti e Task</summary>
 
 | Clienti | Task |
 | --- | --- |
-| ![Anagrafica clienti con ricerca e filtro per stato](docs/immagini/clienti.png) | ![Elenco task con stato, priorità e assegnatario](docs/immagini/task.png) |
+| ![Anagrafica clienti con ricerca e filtro per stato](docs/immagini/clienti.png) | ![Elenco dei task con stato, priorità e assegnatario](docs/immagini/task.png) |
 
-## Self-hosting
+</details>
 
-Puoi installare Organizzaty gratuitamente sul tuo computer o su un tuo server
-con Docker Compose, anche per uso commerciale. L’installazione locale è pensata
-per funzionare senza un account cloud.
+## Installazione
 
-Segui la [guida al self-hosting](docs/SELF_HOSTING.md) per configurare Docker,
-avviare l'app e creare il primo account.
+Puoi usare Organizzaty gratuitamente sul tuo computer o su un tuo server, anche per uso commerciale. Ti serve Docker Compose. Il database e gli allegati risiedono sulla tua installazione, che funziona senza account Qursor.
+
+1. Clona il repository e copia `.env.selfhost.example` in `.env`.
+2. Compila i valori richiesti nella [guida al self-hosting](docs/SELF_HOSTING.md#configurazione) e avvia i container.
+
+   ```bash
+   docker compose -f docker-compose.selfhost.yml up -d --build
+   ```
+
+3. Apri `http://localhost:3000/configura`, crea il primo account e imposta l'autenticazione a due fattori.
+
+La [guida al self-hosting](docs/SELF_HOSTING.md) copre anche accesso remoto con HTTPS, aggiornamenti, backup e ripristino.
+
+## Contribuire
+
+Per segnalare un problema o proporre una modifica, apri una [issue](https://github.com/qursor-it/organizzaty/issues). Per lavorare sul codice, consulta la [guida ai test](docs/TESTING.md).
+
+## Il progetto e Qursor
+
+<a href="https://qursor.it/"><img src="docs/immagini/qursor-logo.png" alt="Qursor" width="36" height="37"></a>
+
+Organizzaty è un progetto di **Qursor SRL**, che sviluppa software e prodotti digitali a Firenze. [Visita qursor.it](https://qursor.it/)
 
 ## Licenza
 
-Il codice originale di Organizzaty è distribuito sotto la
-[GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
-I componenti e gli asset di terze parti mantengono le proprie licenze.
-Le attribuzioni e i testi delle licenze degli asset sono in [Licenze di terze parti](public/licenses/README.md).
+Il codice originale è distribuito sotto la [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). I componenti e gli asset di terze parti mantengono le proprie [licenze](public/licenses/README.md). Il logo Qursor è usato per identificare l'azienda.
 
-Organizzaty è stato creato da **Qursor SRL, Bernardo Manfriani, Bryan Brucculeri
-e Gianmarco Ferruzzi**, titolari dei diritti sul codice originale del progetto.
+Creatori e titolari dei diritti sul codice originale sono **Qursor SRL, Bernardo Manfriani, Bryan Brucculeri e Gianmarco Ferruzzi**.
