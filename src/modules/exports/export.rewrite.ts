@@ -125,7 +125,7 @@ const BY_KIND = {
     Organization: "name signupSource",
     OrganizationDeletion: "lastError origin phase state",
     OrganizationSettings:
-      "appDisplayName brandEmail brandLogoMimeType brandLogoUrl brandName brandPhone brandWebsite companyAddressLine1 companyAddressLine2 companyBankName companyCity companyCountry companyIban companyLegalName companyPec companyPostalCode companyProvince companySdi companyTaxCode companyVatNumber dateFormat defaultCurrency discordWebhookUrl invoiceDefaultNotes invoiceDefaultPrefix locale quoteFontFamily quoteNumberPrefix timezone",
+      "appDisplayName brandEmail brandLogoMimeType brandLogoUrl brandName brandPhone brandWebsite companyAddressLine1 companyAddressLine2 companyBankName companyCity companyCountry companyIban companyLegalName companyPec companyPostalCode companyProvince companySdi companyTaxCode companyVatNumber dateFormat defaultCurrency disabledModules discordWebhookUrl invoiceDefaultNotes invoiceDefaultPrefix locale quoteFontFamily quoteNumberPrefix timezone",
     PasswordResetToken: "tokenHash",
     PendingRegistration: "email name organizationName privacyVersion termsVersion tokenHash",
     PendingStorageOp: "key lastError op",

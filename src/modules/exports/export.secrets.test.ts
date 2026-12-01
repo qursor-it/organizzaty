@@ -58,6 +58,7 @@ describe("forma dell'id e registro delle colonne", () => {
   it("classifica per nome e tipo, e il registro esplicito vince", () => {
     expect(classifyTextColumn({ table: "Note", column: "authorId", shape: "scalar" })).toBe("id");
     expect(classifyTextColumn({ table: "Note", column: "allowedViewerIds", shape: "array" })).toBe("id");
+    expect(classifyTextColumn({ table: "OrganizationSettings", column: "disabledModules", shape: "array" })).toBe("free");
     expect(classifyTextColumn({ table: "AuditLog", column: "after", shape: "jsonb" })).toBe("json");
     expect(classifyTextColumn({ table: "Note", column: "content", shape: "scalar" })).toBe("html");
     expect(classifyTextColumn({ table: "CollabDoc", column: "updatedBy", shape: "scalar" })).toBe("id");
