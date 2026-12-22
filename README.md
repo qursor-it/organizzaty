@@ -17,6 +17,11 @@
 </p>
 
 <p align="center">
+  <a href="https://www.producthunt.com/posts/organizzaty?utm_source=badge-featured&utm_medium=badge"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1371543&theme=light" alt="Organizzaty su Product Hunt" width="250" height="54" /></a><br>
+  Siamo su Product Hunt: lasciaci un feedback.
+</p>
+
+<p align="center">
   <a href="#-avvio-rapido">Avvio rapido</a> ·
   <a href="#-cosa-puoi-fare">Funzionalità</a> ·
   <a href="docs/SELF_HOSTING.md">Self-hosting</a> ·
